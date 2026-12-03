@@ -15,7 +15,8 @@ Apple IIgs's Ensoniq DOC.
 python3 vgm2mod/vgm2mod.py Song.vgz -o out/Song.mod --ntp
 ```
 
-See [vgm2mod/README.md](vgm2mod/README.md) for options and limits.
+See [vgm2mod/README.md](vgm2mod/README.md) for options and limits, and [AGENTS.md](AGENTS.md) for
+how to build, test, and add sound chips or output formats.
 
 ## Building NTPPlay
 
