@@ -23,6 +23,7 @@ import sys
 
 import numpy as np
 
+import ssg
 import ym2151
 import ym2203
 
@@ -38,6 +39,7 @@ PERIODS = [
 REF_IDX = 36                       # period 214
 REF_RATE = PAL_CLOCK / PERIODS[REF_IDX]
 PT_LO, PT_HI = 12, 47              # ProTracker's classic range (periods 856..113)
+DRUM_IDX = REF_IDX + 7             # SSG drum hits are sampled at about 24.8 kHz and played here
 NOTE_NAMES = ['C-', 'C#', 'D-', 'D#', 'E-', 'F-', 'F#', 'G-', 'G#', 'A-', 'A#', 'B-']
 
 
@@ -195,13 +197,15 @@ def extract(vgm, opts):
         clock is the YM2203-equivalent clock: the YM2608 runs its FM and SSG at half its
         input clock compared to the YM2203."""
 
-        def __init__(self, chip, clock, nch, fm_voice, ssg_voice, patch_cls):
+        def __init__(self, chip, clock, nch, fm_voice, ssg_voice, patch_cls, drum_chs=()):
             self.chip, self.clock, self.nch = chip, clock, nch
             self.fm_voice, self.ssg_voice, self.patch_cls = fm_voice, ssg_voice, patch_cls
             self.regs = [0] * 512
             self.fm_active = [None] * nch
             self.ssg_active = [None] * 3
             self.noise_active = [None] * 3
+            self.drum_chs = set(drum_chs)       # SSG channels converted as sampled drum hits
+            self.hit = [None] * 3
 
         def bank(self, ch):
             """(register view, channel within the port) for FM channel ch."""
@@ -250,9 +254,12 @@ def extract(vgm, opts):
                 n = self.fm_active[ch] if ch < self.nch else None
                 if n:
                     n.legato.append((t, hz_to_midi(self.fm_pitch(ch))))
-            elif reg <= 0x0A:
+            elif reg <= 0x0D:
                 for ch in range(3):
-                    self.ssg_update(t, ch)
+                    if ch in self.drum_chs:
+                        self.drum_update(t, ch, reg)
+                    elif reg <= 0x0A:
+                        self.ssg_update(t, ch)
 
         def ssg_update(self, t, ch):
             regs = self.regs
@@ -286,6 +293,47 @@ def extract(vgm, opts):
             ssg_notes.append(n)
             self.ssg_active[ch] = n
 
+        def drum_update(self, t, ch, reg):
+            """Drum channel: record each hit's register changes, to render later as a
+            one-shot sample (tone sweeps, noise and the hardware envelope included)."""
+            if reg not in (2 * ch, 2 * ch + 1, 6, 7, 8 + ch, 0x0B, 0x0C, 0x0D):
+                return
+            st = ssg.channel_state(self.regs, ch)
+            audible = st['vol'] > 0 and not (st['tone_n'] and st['noise_n'])
+            h = self.hit[ch]
+            if not audible:
+                if h:
+                    h.t_end = t
+                    h.extra['silenced'] = True
+                    self.hit[ch] = None
+                return
+            fixed = None if st['vol'] & 0x10 else st['vol']
+            new = h is None
+            if h and t - h.t >= 1300:           # 30 ms into a hit, a re-attack starts a new one
+                if reg == 0x0D:
+                    new = True
+                elif reg == 8 + ch and fixed is not None and h.extra['last'] is not None \
+                        and fixed > h.extra['last']:
+                    new = True
+                elif t - h.t > 0.6 * 44100:
+                    new = True
+            if new:
+                if h:
+                    h.t_end = t
+                h = Note(self.ssg_voice + ch + 10, t, 0, None, 'drum')
+                h.extra = dict(init=st, events=[], last=fixed, clock=self.clock,
+                               route=SSG_ROUTE[self.ssg_voice + ch])
+                ssg_notes.append(h)
+                self.hit[ch] = h
+                return
+            prev = dict(h.extra['init'])
+            for _, f, v in h.extra['events']:
+                prev[f] = v
+            for f in ssg.FIELDS:
+                if st[f] != prev[f] or (f == 'shape' and reg == 0x0D):
+                    h.extra['events'].append(((t - h.t) / 44100.0, f, st[f]))
+            h.extra['last'] = fixed
+
         def noise_update(self, t, ch, on, vol):
             """SSG noise (usually drums): a note per noise burst, keyed by the noise period;
             volume steps become Cxx like the tone channels."""
@@ -318,11 +366,23 @@ def extract(vgm, opts):
             warned.add(msg)
             log('warning: ' + msg)
 
+    # SSG channels that ever sound noise are drum channels (unless --ssg-drums off)
+    drum_chs = collections.defaultdict(set)
+    if getattr(opts, 'ssg_drums', 'auto') != 'off':
+        scan = collections.defaultdict(lambda: [0] * 16)
+        for t, chip, reg, val in vgm.events:
+            if chip in ('ym', 'opna') and reg < 16:
+                r = scan[chip]
+                r[reg] = val
+                for ch in range(3):
+                    if not (r[7] >> (ch + 3)) & 1 and r[8 + ch] & 0x1F:
+                        drum_chs[chip].add(ch)
+
     opns = {}
     if vgm.ym2203_clock:
-        opns['ym'] = Opn('opn', vgm.ym2203_clock, 3, 0, 3, ym2203.Patch)
+        opns['ym'] = Opn('opn', vgm.ym2203_clock, 3, 0, 3, ym2203.Patch, drum_chs['ym'])
     if vgm.ym2608_clock:
-        opns['opna'] = Opn('opna', vgm.ym2608_clock / 2.0, 6, 40, 46, OpnaPatch)
+        opns['opna'] = Opn('opna', vgm.ym2608_clock / 2.0, 6, 40, 46, OpnaPatch, drum_chs['opna'])
 
     pcm_ram = [0] * 256
     pcm_active = [None] * 16
@@ -397,9 +457,42 @@ def extract(vgm, opts):
             pcm_notes.append(n)
             pcm_active[ch] = n
 
-    for n in opm_active + [n for o in opns.values() for n in o.fm_active + o.ssg_active + o.noise_active]:
+    for n in opm_active + [n for o in opns.values()
+                           for n in o.fm_active + o.ssg_active + o.noise_active + o.hit]:
         if n:
             n.t_end = vgm.end_time
+    # a drum hit's sound is the register sequence from its start: that is its instrument key
+    for n in ssg_notes:
+        if n.chip == 'drum':
+            dur = min(n.t_end - n.t, 0.6 * 44100) / 44100.0
+            if n.extra.get('silenced'):
+                dur = round(dur, 2)
+            else:
+                # cut off by the next hit, which retriggers the track: any longer length
+                # sounds the same, so round up to a few sizes to share samples
+                dur = next(b for b in (0.05, 0.1, 0.2, 0.4, 0.6, 9) if b >= dur - 0.001)
+                dur = min(dur, 0.6)
+            init = dict(n.extra['init'])
+            ev = [(round(t, 3), f, v) for t, f, v in n.extra['events'] if t < dur]
+            # writes in the hit's first tick are part of its starting state
+            for t, f, v in ev:
+                if t < 0.005:
+                    init[f] = v
+            ev = [e for e in ev if e[0] >= 0.005]
+            seen = lambda f: [init[f]] + [v for _, g, v in ev if g == f]
+            # fields that cannot be heard in this hit do not belong in its signature
+            unused = set()
+            if all(seen('tone_n')):
+                unused.add('tp')
+            if all(seen('noise_n')):
+                unused.add('np')
+            if not any(v & 0x10 for v in seen('vol')):
+                unused.update(('ep', 'shape'))
+            for f in unused:
+                init[f] = 0
+            ev = tuple(e for e in ev if e[1] not in unused)
+            n.inst = ('drum', n.extra['clock'], n.extra['route'],
+                      tuple(init[f] for f in ssg.FIELDS), ev, dur)
     if opm_muted or opn_muted:
         log('note: %d FM notes were on channels routed to no speaker and are left out'
             % (opm_muted + opn_muted))
@@ -648,6 +741,22 @@ def build_noise_instrument(key):
     return inst
 
 
+def build_drum_instrument(key):
+    """One-shot sample of an SSG drum hit, rendered from its register sequence."""
+    _, clock, route, init, events, dur = key
+    tail = 0.03                                   # let the output coupling settle
+    x, rate = ssg.render(clock, dict(zip(ssg.FIELDS, init)), events, dur + tail)
+    x = ssg.highpass(x, rate) * route
+    out = resample(x, idx_rate(DRUM_IDX) / rate)
+    fade = min(len(out), int(0.005 * idx_rate(DRUM_IDX)))
+    if fade:
+        out[-fade:] *= np.linspace(1, 0, fade)
+    inst = Instrument('SSG drum')
+    inst.peak = float(np.abs(out).max() or 1e-9)
+    inst.data = to_s8(out)
+    return inst
+
+
 def build_pcm_instrument(vgm, key, notes):
     _, start, end, loop = key
     raw = np.frombuffer(bytes(vgm.pcm_rom[start:end]), dtype=np.uint8).astype(float) - 128.0
@@ -849,6 +958,9 @@ def main():
                     help='also run ntpconverter.php to write the .ntp next to the .mod; needed for '
                          'songs over 128 pattern positions (the NTP holds up to 255)')
     ap.add_argument('--ntpconverter', default=NTP_CONVERTER, help='path to ntpconverter.php')
+    ap.add_argument('--ssg-drums', choices=('auto', 'off'), default='auto',
+                    help='auto: SSG channels that play noise become sampled drum hits (default); '
+                         'off: convert them as square and noise notes')
     ap.add_argument('--no-ssg', action='store_true')
     ap.add_argument('--no-pcm', action='store_true')
     ap.add_argument('--no-fm', action='store_true')
@@ -908,7 +1020,7 @@ def main():
         if fm_patches[n.inst].noise:
             n.midi, n.legato = 60 + tune[n.chip], []
     for n in fm_notes + ssg_notes:
-        n.midi = REF_IDX if n.chip == 'noise' else int(round(n.midi - tune[n.chip]))
+        n.midi = {'noise': REF_IDX, 'drum': DRUM_IDX}.get(n.chip) or int(round(n.midi - tune[n.chip]))
     for n in fm_notes:
         lg, cur = [], n.midi
         for t, m in n.legato:
@@ -949,6 +1061,42 @@ def main():
         ins = build_noise_instrument(key)
         instruments.append(ins)
         inst_of[key] = ins
+    # SSG drum hits: one sample per distinct hit; if there are too many, the rarest share
+    # the sample of the most similar common hit
+    drum_notes = [n for n in ssg_notes if n.chip == 'drum']
+    pcm_count = len(set(n.inst for n in pcm_notes))
+    if drum_notes:
+        use = collections.Counter(n.inst for n in drum_notes)
+        budget = max(1, 31 - len(instruments) - pcm_count)
+        # first merge hits that step through the same states with only tick-timing
+        # differences, then map what is left to the nearest kept hit
+        coarse = lambda k: (k[3], tuple(e[1:] for e in k[4]))
+        if len(use) > budget:
+            best = {}
+            for k, c in use.most_common():
+                best.setdefault(coarse(k), k)
+            merged = collections.Counter()
+            for k, c in use.items():
+                merged[best[coarse(k)]] += c
+        else:
+            best, merged = None, use
+        keep = [k for k, _ in merged.most_common(budget)]
+        sim = lambda a, b: (a[3][2:4] != b[3][2:4], abs(a[5] - b[5]), abs(len(a[4]) - len(b[4])))
+        alias = {}
+        for k in use:
+            k2 = best[coarse(k)] if best else k
+            alias[k] = k2 if k2 in keep else min(keep, key=lambda c: sim(k2, c))
+        use = merged
+        if len(alias) > len(keep):
+            log('note: %d distinct SSG drum hits share %d samples' % (len(alias), len(keep)))
+        for n in drum_notes:
+            n.inst = alias[n.inst]
+        for i, k in enumerate(sorted(keep, key=lambda k: -use[k])):
+            ins = build_drum_instrument(k)
+            ins.name = 'SSG drum %d (%dx)' % (i + 1, use[k])
+            instruments.append(ins)
+            inst_of[k] = ins
+        log('SSG drums: %d hits, %d samples' % (len(drum_notes), len(keep)))
     pcm_keys = sorted(set(n.inst for n in pcm_notes), key=lambda k: k[1])
     for key in pcm_keys:
         ins = build_pcm_instrument(vgm, key, [n for n in pcm_notes if n.inst == key])
@@ -979,6 +1127,8 @@ def main():
         ins = inst_of[n.inst]
         if n.chip in fm_route:
             return ins.peak * 0.25 * fm_route[n.chip] * opts.fm_gain * fm_gain_of[n.inst]
+        if n.chip == 'drum':
+            return ins.peak * opts.ssg_gain
         if n.chip in ('ssg', 'noise'):
             return ssg_amp(vol if vol is not None else n.vols[0][1], SSG_ROUTE[n.voice]) * opts.ssg_gain
         return n.level * 127 * ins.peak * 128 / 32768.0 * opts.pcm_gain
@@ -1001,7 +1151,10 @@ def main():
     for base in (3, 46, 13, 56):
         for ch in range(3):
             if any(n.voice == base + ch for n in ssg_notes):
-                tracks.append(('SSG %s%s' % ('ABC'[ch], ' noise' if base in (13, 56) else ''), base + ch))
+                kind = ''
+                if base in (13, 56):
+                    kind = ' drums' if any(n.voice == base + ch and n.chip == 'drum' for n in ssg_notes) else ' noise'
+                tracks.append(('SSG %s%s' % ('ABC'[ch], kind), base + ch))
     first_pcm = len(tracks)
 
     end_row = row_of(vgm.end_time)
@@ -1081,7 +1234,7 @@ def main():
         tr = track_index[n.voice]
         ins = inst_of[n.inst]
         r = row_of(n.t)
-        if n.chip not in ('ssg', 'noise'):
+        if n.chip not in ('ssg', 'noise', 'drum'):
             put(tr, r, note_cell(ins, n.midi, vol64(level(n))), force=True)
             for t, m in n.legato:
                 rr = row_of(t)

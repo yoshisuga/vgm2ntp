@@ -19,7 +19,7 @@ notices from the converter; they are harmless (add `-d error_reporting=0` to hid
 | YM2203 FM channels 1–3 | one track each. Each FM patch is rendered once by a built-in YM2203 model (`ym2203.py`), with up to 0.3 s of attack followed by a single-cycle sustain loop. Near-identical patch variants are merged, and their level differences become note volumes. |
 | YM2608 FM channels 1–6 | one track each, rendered like the YM2203 (the YM2608's FM is a YM2203 at half its clock, with a second register port). Channels panned to no speaker are dropped. |
 | SSG A–C (YM2203 and YM2608) | one track each, using a looped square wave with Cxx volume changes. |
-| SSG noise | drum hits: a looped noise sample per noise rate, on its own track per channel, with the software volume decay as Cxx. A noise-rate sweep within a hit keeps its first rate. |
+| SSG drum channels | an SSG channel that ever plays noise is treated as drums. Each hit (from the channel sounding until it goes quiet or re-attacks) is replayed through a built-in SSG emulator (`ssg.py`): tone sweeps, noise, tone+noise mixing and the hardware envelope included. It becomes a one-shot sample at ~24.8 kHz. Identical hits share a sample; if there are more than the free instrument slots, near-identical hits are merged. `--ssg-drums off` converts these channels as plain square and noise notes instead. |
 | YM2151 FM channels 1–8 | one track each, rendered the same way (the YM2151's operators match the YM2203's). DT2 coarse detune is kept; channels routed to no speaker are dropped; channel 8 noise becomes a looped noise sample at a fixed pitch. |
 | SegaPCM | the ROM samples themselves, unchanged apart from tuning, spread over up to 8 drum tracks (`--pcm-tracks`). The pitch (delta) of each hit becomes the note. |
 
@@ -45,6 +45,7 @@ ends with a pattern break where the VGM ends.
 - `--merge D`: how different two FM patches can be and still share one sample (0 = never merge).
 - `--pcm-tracks N`: maximum number of drum tracks.
 - `--row-div N`: split each row into N rows for finer timing (makes the song longer).
+- `--ssg-drums auto|off`: sample SSG drum channels as one-shot hits (default) or convert them as notes.
 - `--no-fm / --no-ssg / --no-pcm`: leave a chip out.
 
 ## Limits
@@ -55,7 +56,7 @@ ends with a pattern break where the VGM ends.
   With `--ntp` the NTP can hold 255 positions; the `.mod` itself then stops at position 128.
 - YM2151 LFO (vibrato/tremolo) is not converted.
 - YM2608 rhythm drums (internal ROM) and ADPCM-B samples are not converted; the converter warns when a song uses them.
-- When an SSG channel mixes tone and noise, it is converted as noise only.
+- SSG drum samples can fill the 64 KB of sound RAM; ntpconverter then streams the largest samples from main memory.
 - Playing on the IIgs: the NTP is about 240 KB, mostly pattern data, so load it into a
   single block of memory. Then call `NTPprepare` with X/Y pointing at it, then `NTPplay`
   (see the header of `ninjatrackerplus.s`).

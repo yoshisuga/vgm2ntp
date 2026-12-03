@@ -4,7 +4,7 @@ Turns arcade and computer FM chip music (VGM/VGZ) into NinjaTracker+ songs that 
 Apple IIgs's Ensoniq DOC.
 
 - **[vgm2mod/](vgm2mod/)**: a Python converter from VGM to a multi-channel ProTracker MOD and
-  then to a NinjaTracker+ `.ntp`. It supports the YM2203, YM2608 and YM2151 (FM, SSG, SSG noise)
+  then to a NinjaTracker+ `.ntp`. It supports the YM2203, YM2608 and YM2151 (FM, SSG, sampled SSG drums)
   and SegaPCM. Each FM patch is rendered once with a built-in OPN/OPM model and played back as a
   looped sample.
 - **[NTPPlay/](NTPPlay/)**: a small GS/OS app that loads `Test.ntp` from its folder and plays it
