@@ -1,0 +1,13 @@
+# songs and converted output
+*.vgz
+*.vgm
+out/
+# build outputs and local tool links
+NTPPlay/NTPPlay
+NTPPlay/*_Output.txt
+NTPPlay/_FileInformation.txt
+NTPPlay/Merlin32-1.1
+NTPPlay/cadius
+NTPPlay/macros
+__pycache__/
+.DS_Store
