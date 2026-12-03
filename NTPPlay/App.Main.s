@@ -41,6 +41,7 @@ ROW3        equ   $180
 ROW5        equ   $280
 ROW7        equ   $380
 ROW9        equ   $0A8
+ROW11       equ   $1A8
 ROW22       equ   $350
 
 Main
@@ -215,7 +216,10 @@ PlaySong
             PushLong #0                ; result space
             PushLong EofVal            ; size
             PushWord MyUserId
-            PushWord #$C000            ; locked + fixed
+            PushWord #$C008            ; locked + fixed + not in special memory
+                                       ; (banks $00/$01/$E0/$E1: under the Finder the
+                                       ; text page can be free and the song would land
+                                       ; on the screen we draw on)
             PushLong #0                ; no location requirement
             _NewHandle
             bcc   :gotMem
@@ -280,6 +284,15 @@ PlaySong
             ldx   #ROW7+2
             lda   #PlayingStr
             jsr   Print
+            ldx   #ROW11+2             ; where the song sits in memory
+            lda   #LoadedStr
+            jsr   Print
+            ldx   #ROW11+13
+            lda   dpPtr+2
+            jsr   PrintHex
+            ldx   #ROW11+16
+            lda   dpPtr
+            jsr   PrintHex4
             ldx   #ROW22+2
             lda   #BackStr
             jsr   Print
@@ -692,6 +705,8 @@ BlankStr    asc   '                    '
 SongStr     asc   'Song:'
             dfb   0
 PlayingStr  asc   'Playing (song loops)'
+            dfb   0
+LoadedStr   asc   'Loaded at $../....'
             dfb   0
 PosStr      asc   'Position $..  Pattern $..'
             dfb   0
