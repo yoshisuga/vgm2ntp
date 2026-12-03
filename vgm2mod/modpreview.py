@@ -45,7 +45,7 @@ def load_mod(path):
     return nch, samples, order, pats
 
 
-def render(path, rate, max_seconds=None):
+def render(path, rate, max_seconds=None, only=None):
     nch, samples, order, pats = load_mod(path)
     speed, bpm = 6, 125
     ch = [dict(s=None, pos=0.0, period=0, vol=0) for _ in range(nch)]
@@ -83,7 +83,9 @@ def render(path, rate, max_seconds=None):
             clock += speed * rate * 2.5 / bpm
             n = int(round(clock)) - total
             mix = np.zeros(n, dtype=np.float32)
-            for st in ch:
+            for ci, st in enumerate(ch):
+                if only is not None and ci not in only:
+                    continue
                 s = st['s']
                 if s is None or not st['period'] or st['vol'] == 0 or s['len'] == 0:
                     continue
@@ -115,8 +117,10 @@ def main():
     ap.add_argument('-o', '--output')
     ap.add_argument('--rate', type=int, default=32000)
     ap.add_argument('--seconds', type=float)
+    ap.add_argument('--only', help='comma-separated track numbers (from 1) to play, e.g. 6,10')
     a = ap.parse_args()
-    x = render(a.mod, a.rate, a.seconds)
+    only = {int(v) - 1 for v in a.only.split(',')} if a.only else None
+    x = render(a.mod, a.rate, a.seconds, only)
     x = x / max(1e-9, np.abs(x).max()) * 0.9
     outp = a.output or a.mod.rsplit('.', 1)[0] + '.preview.wav'
     with wave.open(outp, 'wb') as w:

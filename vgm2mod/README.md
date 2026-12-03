@@ -41,7 +41,9 @@ ends with a pattern break where the VGM ends.
   hits don't push everything else down.
 - `--fm-header SEC`: how much FM attack to keep before the loop. Longer sounds better but uses more DOC RAM.
 - `--fm-ref-index N`: sample rate the FM notes are rendered at (period-table index; 36 ≈ 16.6 kHz,
-  33 ≈ 13.9 kHz default). Lower values make smaller, duller samples.
+  33 ≈ 13.9 kHz default). Lower values make smaller, duller samples. Bright patches (more than 2% of
+  their energy above 6 kHz: FM snares, hats, metallic leads) are sampled at ~24.8 kHz instead, using
+  NinjaTracker+'s full period table, and show as `bright` in the instrument list.
 - `--merge D`: how different two FM patches can be and still share one sample (0 = never merge).
 - `--pcm-tracks N`: maximum number of drum tracks.
 - `--row-div N`: split each row into N rows for finer timing (makes the song longer).

@@ -625,12 +625,15 @@ class Instrument:
         return int(round(midi - self.offset)) - self.transpose
 
 
-def choose_transpose(midis, ref_index=REF_IDX):
-    """Transpose so the median note sits near ref_index and all notes fit in range."""
+def choose_transpose(midis, ref_index=REF_IDX, extended=False):
+    """Transpose so the median note sits near ref_index and all notes fit in range.
+    extended: use the whole period table (NinjaTracker+ plays it) rather than trying
+    ProTracker's classic three octaves first."""
     lo, hi = min(midis), max(midis)
     med = int(round(float(np.median(midis))))
     tr = med - ref_index
-    for lo_lim, hi_lim in ((PT_LO, PT_HI), (0, len(PERIODS) - 1)):
+    ranges = ((PT_LO, PT_HI), (0, len(PERIODS) - 1))
+    for lo_lim, hi_lim in ranges[1:] if extended else ranges:
         if hi - lo <= hi_lim - lo_lim:
             if lo - tr < lo_lim:
                 tr = lo - lo_lim
@@ -640,9 +643,40 @@ def choose_transpose(midis, ref_index=REF_IDX):
     return lo, False
 
 
+def is_chaotic(wave, settle, period, native):
+    """True if the rendered note does not repeat at its loop length (noise-like FM)."""
+    p = int(round(period))
+    start = max(settle, int(0.03 * native))
+    m = max(p, int(0.02 * native))
+    if p < 2 or start + p + m > len(wave):
+        return False
+    a, b = wave[start:start + m], wave[start + p:start + p + m]
+    den = math.sqrt(float(np.dot(a, a)) * float(np.dot(b, b)))
+    return den > 1e-9 and float(np.dot(a, b)) / den < 0.9
+
+
+def hf_fraction(patch, midi, clock):
+    """Share of a patch's energy above 6 kHz in its first 80 ms at the given note."""
+    fnum, blk = ym2203.fnum_for(midi_to_hz(midi), clock)
+    native = clock / 72.0
+    w, _ = ym2203.render(patch, fnum, blk, int(0.08 * native),
+                         ratios=[patch.ratio(i) for i in range(4)],
+                         noise_freq=patch.nfreq if patch.noise else None)
+    sp = np.abs(np.fft.rfft(w * np.hanning(len(w)))) ** 2
+    f = np.fft.rfftfreq(len(w), 1 / native)
+    return float(sp[f > 6000].sum() / (sp.sum() + 1e-12))
+
+
 def build_fm_instrument(name, patch, midis, tuning, clock, header_seconds, ref_index):
     inst = Instrument(name)
-    inst.transpose, _ = choose_transpose(midis, ref_index)
+    # bright patches (FM snares, hats, metallic tones) lose their top end at the default
+    # rate; sample those at the drum rate instead
+    # (over the whole period table, so a wide note range does not pull the rate back down)
+    bright = ref_index < DRUM_IDX and hf_fraction(patch, float(np.median(midis)) + tuning, clock) > 0.02
+    if bright:
+        ref_index = DRUM_IDX
+        inst.name += ' bright'
+    inst.transpose, _ = choose_transpose(midis, ref_index, extended=bright)
     ref_midi = int(round(float(np.median(midis))))
     ref_idx = ref_midi - inst.transpose
     rate = idx_rate(ref_idx)
@@ -679,6 +713,14 @@ def build_fm_instrument(name, patch, midis, tuning, clock, header_seconds, ref_i
     n = int((header_seconds + 3.0 * L / rate + 0.02) * native)
     wave, settle = ym2203.render(patch, fnum, blk, n, ratios=ratios,
                                  noise_freq=patch.nfreq if patch.noise else None)
+    # High feedback can make the waveform chaotic (noise-like: FM snares and hats).
+    # Looping k cycles of that would turn it into a metallic buzz, so loop a long
+    # stretch of it instead.
+    if not patch.noise and is_chaotic(wave, settle, L / rate * native, native):
+        L = int(0.2 * rate) & ~1
+        inst.name += ' noisy'
+        n = int((header_seconds + 1.5 * L / rate + 0.02) * native)
+        wave, settle = ym2203.render(patch, fnum, blk, n, ratios=ratios)
     out = resample(wave, rate / native)
     ls = min(int(math.ceil(settle * rate / native)), int(header_seconds * rate))
     if ls > 0:
@@ -687,9 +729,9 @@ def build_fm_instrument(name, patch, midis, tuning, clock, header_seconds, ref_i
     if ls + L > len(out):
         ls = max(0, len(out) - L) & ~1
     seg = out[:ls + L].copy()
-    if ls >= L // 2 and L >= 64:
+    if ls >= 64 and L >= 64:
         # crossfade the loop end into the audio that precedes the loop start
-        c = L // 2
+        c = min(L // 2, ls)
         fade = np.linspace(0, 1, c)
         seg[ls + L - c:ls + L] = seg[ls + L - c:ls + L] * (1 - fade) + out[ls - c:ls] * fade
     inst.peak = float(np.abs(seg).max()) or 1.0
