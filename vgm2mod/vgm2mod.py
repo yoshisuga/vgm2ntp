@@ -492,6 +492,9 @@ def extract(vgm, opts):
             for f in unused:
                 init[f] = 0
             ev = tuple(e for e in ev if e[1] not in unused)
+            if n.extra.get('silenced'):
+                # the hit ends in silence: the sample's settling tail must not keep sounding
+                ev += ((dur, 'vol', 0),)
             n.inst = ('drum', n.extra['clock'], n.extra['route'],
                       tuple(init[f] for f in ssg.FIELDS), ev, dur)
     if opm_muted or opn_muted:
@@ -666,6 +669,34 @@ def hf_fraction(patch, midi, clock):
     sp = np.abs(np.fft.rfft(w * np.hanning(len(w)))) ** 2
     f = np.fft.rfftfreq(len(w), 1 / native)
     return float(sp[f > 6000].sum() / (sp.sum() + 1e-12))
+
+
+def release_curve(patch, midi, clock, on_s, step_s, seconds=1.0):
+    """How an FM note fades after key-off: amplitude every step_s seconds from the key-off,
+    relative to the note's loudest point while keyed on (what its sample is scaled to)."""
+    fnum, blk = ym2203.fnum_for(midi_to_hz(midi), clock)
+    native = clock / 72.0
+    on = max(2, int(on_s * native))
+    total = on + int(seconds * native)
+    w, _ = ym2203.render(patch, fnum, blk, total, key_off_at=on,
+                         ratios=[patch.ratio(i) for i in range(4)],
+                         noise_freq=patch.nfreq if patch.noise else None)
+    win = max(16, int(0.005 * native))
+    rms = lambda a: float(np.sqrt(np.mean(a * a))) if len(a) else 0.0
+    # loudest point of the sustained sound (the sample is normalised to its peak)
+    hold, _ = ym2203.render(patch, fnum, blk, int(0.3 * native),
+                            ratios=[patch.ratio(i) for i in range(4)],
+                            noise_freq=patch.nfreq if patch.noise else None)
+    ref = max(rms(hold[i:i + win]) for i in range(0, len(hold) - win, win)) or 1.0
+    out = []
+    k = 0
+    while True:
+        a = on + int(k * step_s * native)
+        if a + win > total:
+            break
+        out.append(rms(w[a:a + win]) / ref)
+        k += 1
+    return out
 
 
 def build_fm_instrument(name, patch, midis, tuning, clock, header_seconds, ref_index):
@@ -1003,6 +1034,8 @@ def main():
                     help='percentile of note levels mapped to full volume 64 (default 98)')
     ap.add_argument('--fm-header', type=float, default=0.3,
                     help='max seconds of FM attack kept before the sustain loop (default 0.3)')
+    ap.add_argument('--no-fm-release', dest='fm_release', action='store_false',
+                    help='cut FM notes at key-off instead of fading them through their release')
     ap.add_argument('--fm-ref-index', type=int, default=33,
                     help='period-table index the median FM note is sampled at; lower = smaller, '
                          'duller samples (default 33, about 13.9 kHz)')
@@ -1303,12 +1336,53 @@ def main():
                 rr = row_of(t)
                 if rr > r:
                     put_effect(tr, rr, 0xC, vol64(level(n, v)))
+    # FM key-off: the note keeps sounding through its release. Patches whose release is
+    # over within a row or two are cut; slower ones fade out with a volume per row.
+    release_of = {}
+    step_s = unit / 44100.0
+
+    def release(n):
+        on = max(0.005, round((n.t_end - n.t) / 44100.0, 2))
+        key = (n.inst, min(on, 0.3))
+        if key not in release_of:
+            p = fm_patches[n.inst]
+            clock = {'opn': vgm.ym2203_clock, 'opna': vgm.ym2608_clock / 2.0,
+                     'opm': ym2151.renderer_clock(vgm.ym2151_clock)}[p.kind]
+            midi = float(np.median([m.midi for m in fm_notes if m.inst == n.inst])) + tune[n.chip]
+            c = release_curve(p, midi, clock, key[1], step_s)
+            release_of[key] = c if len(c) > 2 and c[2] > 0.1 else None
+        return release_of[key]
+
+    faded = 0
     # note ends: cut when nothing new starts on that row
     for n in fm_notes + ssg_notes:
         tr = track_index[n.voice]
         r_end = row_of(n.t_end)
-        if (n.chip in ('ssg', 'noise') or n.cut) and row_of(n.t) < r_end < total_rows and grid[tr][r_end] is None:
+        if not ((n.chip in ('ssg', 'noise') or n.cut) and row_of(n.t) < r_end < total_rows
+                and grid[tr][r_end] is None):
+            continue
+        curve = release(n) if n.chip in fm_route and opts.fm_release else None
+        if curve is None:
             grid[tr][r_end] = (None, 0, 0xC, 0)
+            continue
+        faded += 1
+        last = None
+        for k, ratio in enumerate(curve):
+            rr = r_end + k
+            if rr >= total_rows or (grid[tr][rr] is not None and grid[tr][rr][0] is not None):
+                break                          # the next note takes over
+            v = vol64(level(n) * ratio)
+            if v != last:
+                put_effect(tr, rr, 0xC, v)
+                last = v
+            if v == 0:
+                break
+        else:
+            if rr + 1 < total_rows and grid[tr][rr + 1] is None:
+                grid[tr][rr + 1] = (None, 0, 0xC, 0)
+    if faded:
+        log('FM release: %d key-offs fade out (%d slow-release patch lengths)' % (
+            faded, sum(1 for c in release_of.values() if c)))
     for n in pcm_sorted:
         if id(n) not in pcm_track_of:
             continue

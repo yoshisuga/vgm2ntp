@@ -40,6 +40,9 @@ ends with a pattern break where the VGM ends.
 - `--ceiling P`: percentile of note levels that maps to full volume 64 (default 98), so a few loud
   hits don't push everything else down.
 - `--fm-header SEC`: how much FM attack to keep before the loop. Longer sounds better but uses more DOC RAM.
+- `--no-fm-release`: cut FM notes at key-off. By default a note keeps sounding through its
+  release: the converter measures each slow-release patch's fade with its FM model and writes it
+  as per-row volume changes until the sound dies or the next note starts (fast releases are cut).
 - `--fm-ref-index N`: sample rate the FM notes are rendered at (period-table index; 36 ≈ 16.6 kHz,
   33 ≈ 13.9 kHz default). Lower values make smaller, duller samples. Bright patches (more than 2% of
   their energy above 6 kHz: FM snares, hats, metallic leads) are sampled at ~24.8 kHz instead, using
