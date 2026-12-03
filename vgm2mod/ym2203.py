@@ -92,7 +92,8 @@ def render(patch, fnum, block, n_samples, key_off_at=None, ratios=None, noise_fr
     (0-31, (reg 0x0F & 31) ^ 31) instead of a sine.
 
     settle_index is the sample where the last envelope phase change (end of attack,
-    or reaching the sustain level) happened; after it only slow sustain decay remains.
+    or reaching the sustain level) happened, or where an audible operator was last still
+    decaying toward its sustain level; after it only slow sustain decay remains.
     """
     kc = (block << 2) | FKTABLE[int(fnum) >> 7]
     ops = []
@@ -151,10 +152,16 @@ def render(patch, fnum, block, n_samples, key_off_at=None, ratios=None, noise_fr
                         op['state'] = DECAY
                         last_transition = i
                 else:
-                    v = min(1023, v + inc)
-                    if st == DECAY and v >= op['sl']:
-                        op['state'] = SUSTAIN
-                        last_transition = i
+                    nv = min(1023, v + inc)
+                    if st == DECAY:
+                        if nv >= op['sl']:
+                            op['state'] = SUSTAIN
+                            last_transition = i
+                        elif nv != v and nv + op['tl8'] < 800:
+                            # still audibly decaying toward a distant sustain level: the
+                            # timbre is still changing, so the sound has not settled
+                            last_transition = i
+                    v = nv
                 op['vol'] = v
 
         def calc(op, pm):
