@@ -1,8 +1,9 @@
-; App.Main.s - NTPPlay: load a NinjaTracker+ song and play it
+; App.Main.s - NTPPlay: pick a NinjaTracker+ song from a list and play it
 ;
-; Loads 9:Test.ntp (the file next to the application) into a locked handle,
-; hands it to NinjaTrackerPlus (NTPprepare / NTPplay) and shows the song name
-; and play position on the 40-column text screen. Any key stops and quits.
+; Lists the .ntp files in the application's folder (prefix 9:, up to 16), using
+; the song name stored in each file's header. 1-9 / A-G loads the song into a
+; locked handle and hands it to NinjaTrackerPlus (NTPprepare / NTPplay); any key
+; stops it and goes back to the list. Esc or Q quits.
 
             REL
             DSK   MAINSEG
@@ -30,14 +31,16 @@ TXTSET      equ   $E0C051
 TXTPAGE1    equ   $E0C054
 TEXTBASE    equ   $E00400
 
+MAXSONGS    equ   16
+NAMESIZE    equ   34                   ; per file name: length word + 32 chars
+DISPSIZE    equ   32                   ; per display name: 31 chars + 0
+
 ; 40-column text rows used (row base offsets in the text page)
 ROW1        equ   $080
 ROW3        equ   $180
 ROW5        equ   $280
 ROW7        equ   $380
 ROW9        equ   $0A8
-ROW11       equ   $1A8
-ROW13       equ   $2A8
 ROW22       equ   $350
 
 Main
@@ -54,14 +57,141 @@ Main
 
             _MTStartUp
 
-            jsr   TextScreen
+            sep   #$20
+            ldal  BORDER
+            sta   SavedBorder
+            rep   #$20
 
+            jsr   TextScreen
+            ldx   #ROW1+2
+            lda   #TitleStr
+            jsr   Print
+            ldx   #ROW3+2
+            lda   #ScanStr
+            jsr   Print
+            jsr   ScanSongs
+            jsr   ReadNames
+
+; ------------------------------------------------------------------
+; Menu: list the songs and wait for a choice
+Menu
+            tsc
+            sta   MenuSP
+            jsr   RestoreBorder
+            jsr   TextScreen
+            ldx   #ROW1+2
+            lda   #TitleStr
+            jsr   Print
+
+            lda   SongCount
+            bne   :list
+            ldx   #ROW3+2
+            lda   #NoSongsStr
+            jsr   Print
+            ldx   #ROW22+2
+            lda   #KeyStr
+            jsr   Print
+            jsr   WaitKey
+            jmp   Quit
+
+:list
+            ldx   #ROW3+2
+            lda   #ChooseStr
+            jsr   Print
+            stz   MenuI
+:row
+            lda   MenuI                ; text offset of row 5 + i
+            clc
+            adc   #5
+            asl
+            tax
+            lda   RowOffs,x
+            sta   RowPos
+            inc
+            inc
+            tax
+            ldy   MenuI
+            sep   #$20
+            lda   KeyChars,y
+            ora   #$80
+            stal  TEXTBASE,x
+            rep   #$20
+            lda   RowPos
+            clc
+            adc   #5
+            tax
+            lda   MenuI
+            asl
+            asl
+            asl
+            asl
+            asl
+            clc
+            adc   #DispNames
+            jsr   Print
+            inc   MenuI
+            lda   MenuI
+            cmp   SongCount
+            bcc   :row
+
+            ldx   #ROW22+2
+            lda   #MenuKeyStr
+            jsr   Print
+
+:key
+            jsr   WaitKey
+            cmp   #$1B                 ; Esc
+            beq   :quit
+            cmp   #'Q'
+            beq   :quit
+            cmp   #'q'
+            beq   :quit
+            cmp   #'1'
+            bcc   :key
+            cmp   #'9'+1
+            bcc   :digit
+            and   #$DF                 ; letters: upper case
+            cmp   #'A'
+            bcc   :key
+            cmp   #'G'+1
+            bcs   :key
+            sec
+            sbc   #'A'-9
+            bra   :chk
+:digit      sec
+            sbc   #'1'
+:chk        cmp   SongCount
+            bcs   :key
+            sta   CurSong
+            jmp   PlaySong
+:quit       jmp   Quit
+
+; WaitKey: wait for a key press, return its ASCII code (bit 7 clear) in A
+WaitKey
+            sep   #$20
+            stal  KBDSTRB              ; forget any earlier key
+            rep   #$20
+:wait       ldal  KBD
+            bit   #$0080
+            beq   :wait
+            stal  KBDSTRB
+            and   #$007F
+            rts
+
+; ------------------------------------------------------------------
+; PlaySong: load song CurSong, play it until a key is pressed, back to Menu
+PlaySong
+            stz   SongHandle
+            stz   SongHandle+2
+            jsr   TextScreen
             ldx   #ROW1+2
             lda   #TitleStr
             jsr   Print
             ldx   #ROW3+2
             lda   #LoadingStr
             jsr   Print
+            lda   CurSong
+            jsr   BuildPath
 
 ; ---- open the song and find its size
             _OpenGS OpenRec
@@ -151,7 +281,7 @@ Main
             lda   #PlayingStr
             jsr   Print
             ldx   #ROW22+2
-            lda   #KeyStr
+            lda   #BackStr
             jsr   Print
 
 ; ---- show position until a key is pressed
@@ -186,11 +316,23 @@ Main
             jsl   NinjaTrackerPlus+6   ; NTPstop
             rep   #$30                 ; player may return with 8-bit registers
 
+            jsr   FreeSong
+            lda   MenuSP
+            tcs
+            jmp   Menu
+
+; FreeSong: dispose of the loaded song, if any
+FreeSong
+            lda   SongHandle
+            ora   SongHandle+2
+            beq   :none
             PushLong SongHandle
             _DisposeHandle
-            jmp   Quit
+            stz   SongHandle
+            stz   SongHandle+2
+:none       rts
 
-; ---- error paths: show message + code, wait for a key, quit
+; ---- error paths: show message + code, wait for a key, back to the list
 CloseFail
             pha
             _CloseGS CloseRec
@@ -205,19 +347,224 @@ Fail
             lda   ErrCode
             jsr   PrintHex4
             ldx   #ROW22+2
-            lda   #KeyStr
+            lda   #BackStr
             jsr   Print
             sep   #$20
-            lda   #$01                 ; red border
+            ldal  BORDER               ; red border (the high bits are the clock's)
+            and   #$F0
+            ora   #$01
             stal  BORDER
-            stal  KBDSTRB              ; forget any earlier key
             rep   #$20
-:wait       ldal  KBD
-            bit   #$0080
-            beq   :wait
-            stal  KBDSTRB
+            jsr   WaitKey
+            jsr   FreeSong
+            lda   MenuSP
+            tcs
+            jmp   Menu
+
 Quit
+            jsr   RestoreBorder
             _QuitGS QuitRec
+
+; RestoreBorder: put back the border colour NTPPlay started with
+RestoreBorder
+            sep   #$20
+            ldal  BORDER
+            and   #$F0
+            sta   BorderTmp
+            lda   SavedBorder
+            and   #$0F
+            ora   BorderTmp
+            stal  BORDER
+            rep   #$20
+            rts
+
+; ------------------------------------------------------------------
+; ScanSongs: collect the names of the .ntp files in 9: into FileNames
+ScanSongs
+            stz   SongCount
+            _OpenGS DirOpenRec
+            bcc   :opened
+            rts
+:opened
+            lda   DirOpenRef
+            sta   DirEntRef
+            sta   DirCloseRef
+:next
+            lda   #1                   ; step to the next entry
+            sta   DirBase
+            sta   DirDisp
+            lda   #DIRBUFSIZE
+            sta   DirNameBuf
+            _GetDirEntryGS DirEntRec
+            bcs   :done
+            lda   DirNameLen
+            cmp   #5                   ; at least "x.ntp"
+            bcc   :next
+            cmp   #33
+            bcs   :next
+            tax
+            sep   #$20
+            mx    %10
+            lda   DirNameChars-4,x
+            cmp   #'.'
+            bne   :skip
+            lda   DirNameChars-3,x
+            and   #$DF
+            cmp   #'N'
+            bne   :skip
+            lda   DirNameChars-2,x
+            and   #$DF
+            cmp   #'T'
+            bne   :skip
+            lda   DirNameChars-1,x
+            and   #$DF
+            cmp   #'P'
+            bne   :skip
+            rep   #$20
+            mx    %00
+            lda   SongCount
+            jsr   Mul34
+            tay
+            lda   DirNameLen
+            sta   FileNames,y
+            ldx   #0
+            sep   #$20
+            mx    %10
+:cp         lda   DirNameChars,x
+            sta   FileNames+2,y
+            iny
+            inx
+            cpx   DirNameLen
+            bcc   :cp
+            rep   #$20
+            mx    %00
+            inc   SongCount
+            lda   SongCount
+            cmp   #MAXSONGS
+            bcs   :done
+            jmp   :next
+:skip       rep   #$20
+            mx    %00
+            jmp   :next
+:done
+            _CloseGS DirCloseRec
+            rts
+
+; ReadNames: fill DispNames with each song's name from its NTP header
+; (or its file name if the header can't be read)
+ReadNames
+            stz   NameI
+:loop
+            lda   NameI
+            cmp   SongCount
+            bcc   :go
+            rts
+:go
+            jsr   BuildPath
+            lda   NameI
+            asl
+            asl
+            asl
+            asl
+            asl
+            sta   DestOff
+            _OpenGS OpenRec
+            bcs   :file
+            lda   OpenRef
+            sta   HdrRef
+            sta   CloseRef
+            _ReadGS HdrRec
+            php
+            _CloseGS CloseRec
+            plp
+            bcs   :file
+            lda   HdrXfer
+            cmp   #11
+            bcc   :file
+            lda   HdrBuf+9
+            and   #$00FF
+            beq   :file
+            cmp   #DISPSIZE
+            bcc   :len1
+            lda   #DISPSIZE-1
+:len1       sta   CopyLen
+            bra   :copy
+:file                                  ; fall back to the file name
+            lda   NameI
+            jsr   Mul34
+            tax
+            lda   FileNames,x
+            cmp   #DISPSIZE
+            bcc   :len2
+            lda   #DISPSIZE-1
+:len2       sta   CopyLen
+            ldy   #0
+            sep   #$20
+            mx    %10
+:fc         lda   FileNames+2,x
+            sta   HdrBuf+10,y
+            inx
+            iny
+            cpy   CopyLen
+            bcc   :fc
+            rep   #$20
+            mx    %00
+:copy
+            ldx   #0
+            ldy   DestOff
+            sep   #$20
+            mx    %10
+:ch         lda   HdrBuf+10,x
+            and   #$7F
+            cmp   #$20
+            bcs   :ok
+            lda   #' '
+:ok         sta   DispNames,y
+            inx
+            iny
+            cpx   CopyLen
+            bcc   :ch
+            lda   #0
+            sta   DispNames,y
+            rep   #$20
+            mx    %00
+            inc   NameI
+            jmp   :loop
+
+; BuildPath: A = song index; PathBuf = "9:" + its file name
+BuildPath
+            jsr   Mul34
+            tax
+            lda   FileNames,x
+            sta   CopyLen
+            clc
+            adc   #2
+            sta   PathLen
+            ldy   #0
+            sep   #$20
+            mx    %10
+:c          lda   FileNames+2,x
+            sta   PathChars+2,y
+            inx
+            iny
+            cpy   CopyLen
+            bcc   :c
+            rep   #$20
+            mx    %00
+            rts
+
+; Mul34: A = A * NAMESIZE
+Mul34
+            sta   MulTmp
+            asl
+            asl
+            asl
+            asl
+            asl
+            clc
+            adc   MulTmp
+            adc   MulTmp
+            rts
 
 ; ------------------------------------------------------------------
 ; TextScreen: switch to the 40-column text page and clear it
@@ -297,9 +644,9 @@ ShowSongName
             ldy   #9
             lda   [dpPtr],y
             and   #$00FF
-            cmp   #34
+            cmp   #30
             bcc   :lenok
-            lda   #34
+            lda   #30
 :lenok      clc
             adc   #10
             sta   NameEnd
@@ -320,11 +667,25 @@ ShowSongName
 NameEnd     dw    0                    ; 10 + name length
 
 ; ------------------------------------------------------------------
+; text page offsets of rows 0-23
+RowOffs     dw    $000,$080,$100,$180,$200,$280,$300,$380
+            dw    $028,$0A8,$128,$1A8,$228,$2A8,$328,$3A8
+            dw    $050,$0D0,$150,$1D0,$250,$2D0,$350,$3D0
+
 HexDigits   asc   '0123456789ABCDEF'
+KeyChars    asc   '123456789ABCDEFG'
 
 TitleStr    asc   'NTPPlay - NinjaTracker+ song player'
             dfb   0
-LoadingStr  asc   'Loading Test.ntp ...'
+ScanStr     asc   'Looking for songs ...'
+            dfb   0
+ChooseStr   asc   'Choose a song:'
+            dfb   0
+NoSongsStr  asc   'No .ntp files next to NTPPlay'
+            dfb   0
+MenuKeyStr  asc   '1-9/A-G: play   Esc: quit'
+            dfb   0
+LoadingStr  asc   'Loading ...'
             dfb   0
 BlankStr    asc   '                    '
             dfb   0
@@ -336,9 +697,11 @@ PosStr      asc   'Position $..  Pattern $..'
             dfb   0
 KeyStr      asc   'Press any key to quit'
             dfb   0
-ErrOpenStr  asc   'Could not open 9:Test.ntp'
+BackStr     asc   'Press any key for the song list'
             dfb   0
-ErrReadStr  asc   'Could not read Test.ntp'
+ErrOpenStr  asc   'Could not open the song file'
+            dfb   0
+ErrReadStr  asc   'Could not read the song file'
             dfb   0
 ErrMemStr   asc   'Not enough memory for the song'
             dfb   0
@@ -350,8 +713,11 @@ ErrCodeStr  asc   'Error code: $'
 ; GS/OS parameter blocks
 OpenRec     dw    2
 OpenRef     dw    0
-            adrl  SongPath
-SongPath    strl  '9:Test.ntp'
+            adrl  PathBuf
+PathBuf
+PathLen     dw    0
+PathChars   asc   '9:'
+            ds    32
 
 EofRec      dw    2
 EofRef      dw    0
@@ -363,16 +729,57 @@ ReadBuf     adrl  0
 ReadReq     adrl  0
 ReadXfer    adrl  0
 
+HdrRec      dw    4                    ; reads the start of a song for its name
+HdrRef      dw    0
+            adrl  HdrBuf
+            adrl  48
+HdrXfer     adrl  0
+HdrBuf      ds    48
+
 CloseRec    dw    1
 CloseRef    dw    0
+
+DirOpenRec  dw    2
+DirOpenRef  dw    0
+            adrl  DirPath
+DirPath     strl  '9:'
+
+DIRBUFSIZE  equ   40
+DirEntRec   dw    7
+DirEntRef   dw    0
+            dw    0                    ; flags
+DirBase     dw    1
+DirDisp     dw    1
+            adrl  DirNameBuf
+            dw    0                    ; entry number
+            dw    0                    ; file type
+DirNameBuf  dw    DIRBUFSIZE
+DirNameLen  dw    0
+DirNameChars ds   DIRBUFSIZE-4
+
+DirCloseRec dw    1
+DirCloseRef dw    0
 
 QuitRec     dw    2
             adrl  0
             dw    0
 
+SongCount   dw    0
+CurSong     dw    0
+MenuI       dw    0
+NameI       dw    0
+RowPos      dw    0
+DestOff     dw    0
+CopyLen     dw    0
+MulTmp      dw    0
+MenuSP      dw    0
+SavedBorder dw    0
+BorderTmp   dw    0
 SongHandle  adrl  0
 ErrCode     dw    0
 CurPattern  dw    0
 CurPos      dw    0
+FileNames   ds    MAXSONGS*NAMESIZE
+DispNames   ds    MAXSONGS*DISPSIZE
 MyDirectPage ds   2
 MyUserId    ds    2

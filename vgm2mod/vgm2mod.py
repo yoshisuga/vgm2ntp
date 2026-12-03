@@ -21,6 +21,7 @@ import struct
 import subprocess
 import sys
 
+import re
 import numpy as np
 
 import ssg
@@ -884,6 +885,17 @@ def mod_id(channels):
     return b'%dCH' % channels
 
 
+def short_title(gd3, path):
+    """A song name for the MOD's 20-character title (NinjaTracker+ keeps it): the track
+    title without any "(...)" part, with the game name in front when the title is short."""
+    title = gd3[0] if gd3 and gd3[0] else os.path.splitext(os.path.basename(path))[0]
+    title = re.sub(r'\s*\([^)]*\)', '', title).strip() or title
+    game = gd3[2] if len(gd3) > 2 else ''
+    if game and len(title) < 12 and len(game) + 1 + len(title) <= 20:
+        title = '%s %s' % (game, title)
+    return title[:20]
+
+
 def write_mod(path, title, instruments, patterns, order, channels):
     out = bytearray()
     out += title.encode('ascii', 'replace')[:20].ljust(20, b'\0')
@@ -1013,6 +1025,7 @@ def main():
     if len(vgm.gd3) > 4 and vgm.gd3[4]:
         title = '%s - %s' % (vgm.gd3[4], title)
     log('song: %s, %.1f s' % (title, vgm.end_time / 44100))
+    mod_title = short_title(vgm.gd3, opts.vgm)
 
     fm_notes, fm_patches, ssg_notes, pcm_notes = extract(vgm, opts)
     if opts.no_fm:
@@ -1364,7 +1377,7 @@ def main():
             ', the NTP gets all of them' if opts.ntp else '. Add --ntp to get the whole song as an NTP'))
 
     out = opts.output or os.path.splitext(opts.vgm)[0] + '.mod'
-    write_mod(out, title, instruments, patterns, order, nch_mod)
+    write_mod(out, mod_title, instruments, patterns, order, nch_mod)
     sample_bytes = sum(len(i.data) for i in instruments)
     log('instruments (%d, %d bytes of sample data):' % (len(instruments), sample_bytes))
     for ins in instruments:

@@ -7,8 +7,9 @@ Apple IIgs's Ensoniq DOC.
   then to a NinjaTracker+ `.ntp`. It supports the YM2203, YM2608 and YM2151 (FM, SSG, sampled SSG drums)
   and SegaPCM. Each FM patch is rendered once with a built-in OPN/OPM model and played back as a
   looped sample.
-- **[NTPPlay/](NTPPlay/)**: a small GS/OS app that loads `Test.ntp` from its folder and plays it
-  with the NinjaTracker+ player, for testing songs on a IIgs or in MAME.
+- **[NTPPlay/](NTPPlay/)**: a small GS/OS app that lists the `.ntp` songs in its folder (up to 16,
+  by the name stored in each song) and plays the one you pick with the NinjaTracker+ player, for
+  testing songs on a IIgs or in MAME. 1-9 / A-G plays a song, any key goes back to the list, Esc quits.
 
 ```bash
 python3 vgm2mod/vgm2mod.py Song.vgz -o out/Song.mod --ntp
@@ -18,8 +19,17 @@ See [vgm2mod/README.md](vgm2mod/README.md) for options and limits.
 
 ## Building NTPPlay
 
-`NTPPlay/build.sh [song.ntp] [disk.po]` assembles the app and writes an 800K ProDOS disk with
-the song on it. It expects these next to it (not included in this repository):
+`NTPPlay/build.sh [--start] [disk] [song.ntp ...]` assembles the app and puts it on a ProDOS disk
+with the songs (default: `out/NTPPlay.po`, an 800K disk, created if missing). Song files are renamed
+to fit ProDOS's 15-character limit, and `.ntp` files already in the folder are replaced. With
+`--start` and a bootable GS/OS hard disk image, NTPPlay goes in as `SYSTEM/Start` with the songs
+next to it, so the machine boots straight into the song list:
+
+```bash
+NTPPlay/build.sh --start out/NTPPlayBoot.hdv out/*.ntp
+```
+
+The script expects these next to it (not included in this repository):
 
 - `Merlin32-1.1`: the Merlin32 assembler
 - `cadius`: Brutal Deluxe's ProDOS disk image tool

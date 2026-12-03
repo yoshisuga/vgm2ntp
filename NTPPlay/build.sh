@@ -1,36 +1,76 @@
 #!/bin/sh
-# Build NTPPlay and make a ProDOS disk with the app and the song.
+# Build NTPPlay and put it on a ProDOS disk with one or more songs.
 #
-# Usage: ./build.sh [song.ntp] [disk_image]
-#   song.ntp    defaults to ../out/Test.ntp (copied onto the disk as Test.ntp)
-#   disk_image  defaults to ../out/NTPPlay.po (an 800K volume named /NTPPLAY)
+# Usage: ./build.sh [--start] [disk_image] [song.ntp ...]
+#   song.ntp    any number of songs (default ../out/Test.ntp). Each is copied under a
+#               ProDOS-safe name (letters/digits, at most 15 characters with .ntp);
+#               NTPPlay lists them by the song name stored in the file.
+#   disk_image  defaults to ../out/NTPPlay.po (created as an 800K volume /NTPPLAY)
+#   --start     install NTPPlay as SYSTEM/Start on a bootable GS/OS image, so the
+#               machine boots straight into it; the songs go in SYSTEM next to it
+# Any .ntp files already in the target folder are replaced.
 set -e
 cd "$(dirname "$0")"
-SONG="${1:-../out/Test.ntp}"
-DISK="${2:-../out/NTPPlay.po}"
 MERLIN="./Merlin32-1.1"
 CADIUS="./cadius"
 MACROS="./macros"
 APP_NAME="NTPPlay"
 APP_PATH="$(pwd)/$APP_NAME"
 
+DISK=""
+START=0
+SONGS=""
+for a in "$@"; do
+    case "$a" in
+        --start) START=1 ;;
+        *.ntp|*.NTP) SONGS="$SONGS
+$a" ;;
+        *) DISK="$a" ;;
+    esac
+done
+[ -n "$DISK" ] || DISK="../out/NTPPlay.po"
+[ -n "$SONGS" ] || SONGS="../out/Test.ntp"
+
 echo "==> Assembling..."
-$MERLIN -V $MACROS App.s
+$MERLIN -V $MACROS App.s >/dev/null
+rm -f error_output.txt
 
 if [ ! -f "$DISK" ]; then
     echo "==> Creating $DISK"
     $CADIUS CREATEVOLUME "$DISK" NTPPLAY 800KB >/dev/null
 fi
 VOL=$($CADIUS CATALOG "$DISK" | sed -n 's|^/\([^/]*\)/.*|\1|p' | head -1)
+if [ $START = 1 ]; then
+    DIR=/$VOL/SYSTEM
+    TARGET=Start
+else
+    DIR=/$VOL
+    TARGET=$APP_NAME
+fi
 
-echo "==> Updating /$VOL on $DISK"
-$CADIUS DELETEFILE "$DISK" /$VOL/$APP_NAME >/dev/null 2>&1 || true
-$CADIUS ADDFILE    "$DISK" /$VOL "$APP_PATH" >/dev/null
 TMP=$(mktemp -d)
-cp "$SONG" "$TMP/Test.ntp#060000"
-$CADIUS DELETEFILE "$DISK" /$VOL/Test.ntp >/dev/null 2>&1 || true
-$CADIUS ADDFILE    "$DISK" /$VOL "$TMP/Test.ntp#060000" >/dev/null
-rm -rf "$TMP"
+trap 'rm -rf "$TMP"' EXIT
 
-$CADIUS CATALOG "$DISK" | sed -n '3,20p'
+echo "==> Installing $DIR/$TARGET on $DISK"
+cp "$APP_PATH" "$TMP/$TARGET#B30000"
+$CADIUS DELETEFILE "$DISK" $DIR/$TARGET >/dev/null 2>&1 || true
+$CADIUS ADDFILE    "$DISK" $DIR "$TMP/$TARGET#B30000" >/dev/null
+
+# remove the songs a previous build left in the folder
+$CADIUS CATALOG "$DISK" | awk 'tolower($1) ~ /\.ntp$/ {print $1}' | sort -u | while read -r f; do
+    $CADIUS DELETEFILE "$DISK" "$DIR/$f" >/dev/null 2>&1 || true
+done
+
+echo "$SONGS" | while read -r song; do
+    [ -n "$song" ] || continue
+    base=$(basename "$song" | sed 's/\.[nN][tT][pP]$//; s/[^A-Za-z0-9]//g' | cut -c1-11)
+    case "$base" in [A-Za-z]*) ;; *) base="S$base" ;; esac
+    base=$(echo "$base" | cut -c1-11)
+    name="$base"; n=1
+    while [ -e "$TMP/$name.ntp#060000" ]; do name="$(echo "$base" | cut -c1-10)$n"; n=$((n + 1)); done
+    cp "$song" "$TMP/$name.ntp#060000"
+    $CADIUS ADDFILE "$DISK" $DIR "$TMP/$name.ntp#060000" >/dev/null
+    echo "    $song -> $DIR/$name.ntp"
+done
+
 echo "==> Done."
