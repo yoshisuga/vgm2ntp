@@ -1027,6 +1027,27 @@ stop                    = *
 
                         jsr   stop_playing
 
+; NTPPlay: an oscillator interrupt that the DOC latched before the oscillators were
+; halted stays pending. Once the old vector is back and interrupts are on, nobody
+; claims it ("unclaimed sound interrupt"). Read the DOC's interrupt register until
+; it reports none pending (bit 7 set); reading clears each one.
+                        sep   #$20
+                        mx    %10
+                        ldx   #64                       ;at most 32 oscillators, plus slack
+stop_drain              lda   sound_control
+                        bmi   stop_drain                ;wait while the DOC is busy
+                        lda   #$e0
+                        sta   sound_address
+                        lda   sound_data                ;DOC reads lag one access behind
+                        lda   #0
+                        sta   sound_address
+                        lda   sound_data                ;value of register $e0
+                        bmi   stop_drained
+                        dex
+                        bne   stop_drain
+stop_drained            rep   #$20
+                        mx    %00
+
                         lda   backup_interrupt_ptr      ; restore old interrupt ptr
                         stal  sound_interrupt_ptr
                         lda   backup_interrupt_ptr+2
