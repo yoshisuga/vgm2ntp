@@ -10,6 +10,14 @@
 #               machine boots straight into it; the songs go in SYSTEM next to it
 # Any .ntp files already in the target folder are replaced.
 set -e
+abspath() { case "$1" in /*) echo "$1" ;; *) echo "$(pwd)/$1" ;; esac; }
+# paths are taken relative to where the script is run from
+ARGS=""
+for a in "$@"; do
+    case "$a" in --*) ARGS="$ARGS
+$a" ;; *) ARGS="$ARGS
+$(abspath "$a")" ;; esac
+done
 cd "$(dirname "$0")"
 MERLIN="./Merlin32-1.1"
 CADIUS="./cadius"
@@ -20,7 +28,9 @@ APP_PATH="$(pwd)/$APP_NAME"
 DISK=""
 START=0
 SONGS=""
-for a in "$@"; do
+IFS='
+'
+for a in $ARGS; do
     case "$a" in
         --start) START=1 ;;
         *.ntp|*.NTP) SONGS="$SONGS
@@ -28,6 +38,7 @@ $a" ;;
         *) DISK="$a" ;;
     esac
 done
+unset IFS
 [ -n "$DISK" ] || DISK="../out/NTPPlay.po"
 [ -n "$SONGS" ] || SONGS="../out/Test.ntp"
 

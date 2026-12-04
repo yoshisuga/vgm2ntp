@@ -65,8 +65,9 @@ There is no unit-test suite. Changes are checked by comparing against the real c
      incomparable between files. For level and balance questions, use raw samples: call
      `modpreview.render()` from Python and read the WAVs without normalising.
 4. **Regression songs.** The author's test files are Test.vgz (Space Harrier, YM2203 + SegaPCM),
-   Test2.vgz (Out Run, YM2151 + SegaPCM), PleasureOfTension.vgz (YM2608) and Theme of Snatcher
-   (YM2608 with SSG drums and FM drums). They are not in the repo. Reconvert all of them after a
+   Test2.vgz (Out Run, YM2151 + SegaPCM), PleasureOfTension.vgz (YM2608), Theme of Snatcher
+   (YM2608 with SSG drums and FM drums) and After Burner II (YM2151 + SegaPCM, 5 minutes: needs
+   row merging and the 15-track cap). They are not in the repo. Reconvert all of them after a
    change. Check that they still convert, that pitch and timing hold, and that NTP sizes stay
    reasonable: the DOC has 64 KB of sound RAM, and the rest is streamed.
 5. **On the IIgs (MAME).** Ask the user before running MAME. The author works on the same screen,
@@ -135,7 +136,13 @@ format-neutral, so a new writer can start from them.
 
 - **Another tracker format** (XM, S3M): write a sibling of `write_mod`. Mind the format's
   channel, instrument and order limits. MOD allows 128 order positions; the NTP gets up to 255
-  through `patch_ntp_order`.
+  through `patch_ntp_order`. An NTP plays at most 15 tracks (32 DOC oscillators, one for the
+  player's timer, two per looped track).
+- **Timing.** `RowMap` works at the driver's tick, merges ticks into rows when the MOD can't play
+  them fast enough or the NTP runs out of positions, and fits the tick over the whole song.
+  Notes are then placed by the row length the chosen speed/BPM actually plays. A tick that is
+  off by 0.5% puts a 5-minute song seconds out of step, so check timing late in long songs, not
+  only the first minute.
 - **Another IIgs player:** follow `make_ntp`: convert, then patch the header fields the
   converter can't express.
 

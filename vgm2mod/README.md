@@ -24,8 +24,14 @@ notices from the converter; they are harmless (add `-d error_reporting=0` to hid
 | SegaPCM | the ROM samples themselves, unchanged apart from tuning, spread over up to 8 drum tracks (`--pcm-tracks`). The pitch (delta) of each hit becomes the note. |
 
 Timing: the row length is found from the note-on gaps, and each note is snapped to the
-nearest row, re-syncing to the grid as it goes. Speed and BPM are set on row 0, and the song
-ends with a pattern break where the VGM ends.
+nearest row, re-syncing to the grid as it goes. The row length is then fitted over the whole
+song, and notes are placed by the length the MOD actually plays (speed and BPM round it), so the
+song stays in step to the end: a row is dropped or repeated now and then instead of drifting.
+Speed and BPM are set on row 0, and the song ends with a pattern break where the VGM ends.
+
+Rows faster than a MOD can play (about 102 rows/s, BPM 255 at speed 1) are merged two (or more)
+to one. Rows are also merged when the song would need more than 255 positions.
+The converter logs the merge.
 
 ## Options
 
@@ -59,6 +65,9 @@ ends with a pattern break where the VGM ends.
   vibrato (pitch changes under ~50 cents) are lost. Larger pitch changes within a note become `3FF`.
 - A MOD holds at most 31 instruments and 128 positions (about 4.4 minutes at 31 rows/s).
   With `--ntp` the NTP can hold 255 positions; the `.mod` itself then stops at position 128.
+- An NTP plays at most 15 tracks: the DOC has 32 oscillators, the player keeps one, and each
+  looped track takes two. With `--ntp`, the PCM drum tracks are cut down to fit (After Burner
+  II's 8 FM channels leave 7), and overlapping drum hits beyond that are cut or dropped.
 - YM2151 LFO (vibrato/tremolo) is not converted.
 - YM2608 rhythm drums (internal ROM) and ADPCM-B samples are not converted; the converter warns when a song uses them.
 - SSG drum samples can fill the 64 KB of sound RAM; ntpconverter then streams the largest samples from main memory.

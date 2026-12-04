@@ -546,9 +546,13 @@ def estimate_unit(times_by_voice, min_unit=150.0, max_unit=6000.0):
 
 class RowMap:
     """Snap event times to rows. Rows advance by the rounded gap between successive
-    events, so the grid re-syncs when the original driver shifts its phase."""
+    events, so the grid re-syncs when the original driver shifts its phase.
 
-    def __init__(self, times, unit):
+    The grid is built at the driver's tick (unit) and, with merge > 1, every merge ticks
+    become one row. The row length reported in .unit is fitted to where the rows actually
+    landed over the whole song, so a MOD played at that length stays in step to the end."""
+
+    def __init__(self, times, unit, merge=1):
         ts = sorted(set(times))
         # refine the row length on the gaps between event clusters that fit the grid
         for _ in range(3):
@@ -560,7 +564,8 @@ class RowMap:
             k = np.round(g)
             ok = (k >= 1) & (np.abs(g - k) < 0.2)
             unit = float(np.sum(np.diff(cl)[ok] * k[ok]) / np.sum(k[ok] ** 2))
-        self.unit = unit
+        self.tick = unit
+        self.merge = merge
         self.anchor_t, self.anchor_r = [], []
         ref_t, ref_r = None, 0         # last event that sat cleanly on the grid
         self.max_err = 0.0
@@ -579,12 +584,23 @@ class RowMap:
                 continue
             self.anchor_t.append(t)
             self.anchor_r.append(row)
+        # the tick the rows really advance at, end to end (driver ticks jitter, and the
+        # refined value can be off by a fraction of a percent: minutes of song add that up)
+        if len(self.anchor_r) > 1 and self.anchor_r[-1] > 0:
+            tick = float(np.polyfit(self.anchor_r, self.anchor_t, 1)[0])
+            if abs(tick / unit - 1) < 0.05:
+                self.tick = tick
+        self.unit = self.tick * merge
 
-    def __call__(self, t):
+    def ticks(self, t):
         i = bisect.bisect_right(self.anchor_t, t) - 1
         if i < 0:
-            return int(round((t - self.anchor_t[0]) / self.unit))
-        return self.anchor_r[i] + int(round((t - self.anchor_t[i]) / self.unit))
+            return int(round((t - self.anchor_t[0]) / self.tick))
+        return self.anchor_r[i] + int(round((t - self.anchor_t[i]) / self.tick))
+
+    def __call__(self, t):
+        r = self.ticks(t)
+        return r if self.merge == 1 else int(math.floor(r / self.merge + 0.5))
 
 
 # --------------------------------------------------------------------------- audio helpers
@@ -1075,22 +1091,48 @@ def main():
     for n in fm_notes + ssg_notes:
         voices[n.voice].append(n.t)
     voices['pcm'] = [n.t for n in pcm_notes]
-    unit = estimate_unit(list(voices.values())) / opts.row_div
+    base_unit = estimate_unit(list(voices.values())) / opts.row_div
     all_t = [n.t for n in fm_notes + ssg_notes + pcm_notes]
-    row_of = RowMap(all_t, unit)
-    unit = row_of.unit
+
+    def pick_tempo(unit):
+        best = None
+        for speed in range(1, 16):
+            bpm = 2.5 * speed * 44100 / unit
+            if 32 <= bpm <= 255:
+                err = abs(round(bpm) - bpm) / bpm
+                if best is None or err < best[0] - 1e-4:
+                    best = (err, speed, int(round(bpm)))
+        return best
+
+    # rows faster than BPM 255 at speed 1 allows (about 102 rows/s) are merged in pairs
+    # (or more), so the song keeps its timing at a coarser grid
+    for merge in range(1, 9):
+        row_of = RowMap(all_t, base_unit, merge)
+        unit = row_of.unit
+        best = pick_tempo(unit)
+        # the pattern list holds at most 255 positions of 64 rows (the NTP plays them all,
+        # a MOD the first 128); a longer song needs longer rows
+        fits = row_of(vgm.end_time) < 255 * 64
+        if best and fits:
+            break
+    if not best:
+        raise SystemExit('no MOD tempo fits a row of %.1f samples' % unit)
+    if merge > 1:
+        log('note: rows merged %d to 1 (%.0f rows/s -> %.0f): %s' % (
+            merge, 44100 * merge / unit, 44100 / unit,
+            'the song is too long for 255 NTP positions at the finer grid'
+            if pick_tempo(base_unit * (merge - 1)) else 'the finer grid is faster than a MOD can play'))
     log('row = %.2f samples (%.2f ms, %.2f rows/s), largest snap %.2f rows'
         % (unit, unit / 44.1, 44100 / unit, row_of.max_err))
-
-    best = None
-    for speed in range(1, 16):
-        bpm = 2.5 * speed * 44100 / unit
-        if 32 <= bpm <= 255:
-            err = abs(round(bpm) - bpm) / bpm
-            if best is None or err < best[0] - 1e-4:
-                best = (err, speed, int(round(bpm)))
     _, speed, bpm = best
     log('MOD speed %d, BPM %d (tempo error %.2f%%)' % (speed, bpm, best[0] * 100))
+    # the MOD plays a row in 2.5 * speed / BPM s, which rounding leaves a little off the
+    # song's row: place notes by the played length, so the error never adds up (a row is
+    # dropped or repeated now and then instead)
+    played = 2.5 * speed * 44100 / bpm
+    if abs(played / unit - 1) > 1e-5:
+        grid_map, scale = row_of, unit / played
+        row_of = lambda t: int(math.floor(grid_map(t) * scale + 0.5))
 
     # ---- tuning: common cents offset of the FM / SSG notes against equal temperament
     def tuning_of(notes):
@@ -1249,7 +1291,12 @@ def main():
     total_rows = max([row_of(n.t) + 1 for n in fm_notes + ssg_notes + pcm_notes] + [end_row])
     total_rows = (total_rows + 63) // 64 * 64
 
-    # PCM voice allocation
+    # PCM voice allocation. NinjaTracker+ gives a looped or streamed track two of the DOC's
+    # 32 oscillators and keeps one for its timer, so an NTP has room for 15 tracks
+    pcm_limit = opts.pcm_tracks
+    if opts.ntp and len(tracks) + pcm_limit > 15:
+        pcm_limit = max(1, 15 - len(tracks))
+        log('note: %d PCM tracks so the NTP fits the DOC\'s oscillators (15 tracks in all)' % pcm_limit)
     pcm_sorted = sorted(pcm_notes, key=lambda n: (n.t, -n.level))
     slots = []                                    # per pcm track: [last_note, end_row]
     pcm_track_of = {}
@@ -1263,7 +1310,7 @@ def main():
         cand = [i for i, s in enumerate(slots) if s[0].inst == n.inst and i not in same_row]
         if not cand:
             cand = [i for i, s in enumerate(slots) if s[1] <= r and i not in same_row]
-        if not cand and len(slots) < opts.pcm_tracks:
+        if not cand and len(slots) < pcm_limit:
             slots.append([None, 0])
             cand = [len(slots) - 1]
         if not cand:
