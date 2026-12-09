@@ -35,6 +35,7 @@ The converter logs the merge.
 
 ## Options
 
+- `--title NAME`: the song name (20 characters) instead of the one made from the VGM tags.
 - `--ntp`: also run `ntpconverter.php` (path set with `--ntpconverter`). Required for songs
   longer than 128 pattern positions: the MOD keeps the first 128, and the full order (up to 255)
   is written into the NTP.

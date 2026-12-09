@@ -1057,6 +1057,8 @@ def main():
                          'duller samples (default 33, about 13.9 kHz)')
     ap.add_argument('--merge', type=float, default=4.0,
                     help='merge FM patches whose settings differ by at most this much (0 = never)')
+    ap.add_argument('--title', help='song name (20 characters, shown in NTPPlay); default: '
+                                     'from the VGM tags')
     ap.add_argument('--ntp', action='store_true',
                     help='also run ntpconverter.php to write the .ntp next to the .mod; needed for '
                          'songs over 128 pattern positions (the NTP holds up to 255)')
@@ -1074,7 +1076,7 @@ def main():
     if len(vgm.gd3) > 4 and vgm.gd3[4]:
         title = '%s - %s' % (vgm.gd3[4], title)
     log('song: %s, %.1f s' % (title, vgm.end_time / 44100))
-    mod_title = short_title(vgm.gd3, opts.vgm)
+    mod_title = opts.title[:20] if opts.title else short_title(vgm.gd3, opts.vgm)
 
     fm_notes, fm_patches, ssg_notes, pcm_notes = extract(vgm, opts)
     if opts.no_fm:
