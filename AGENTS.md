@@ -178,6 +178,9 @@ about 26 kHz with 32 oscillators, and stops at a zero sample byte.
 - Song pictures: `SongPic` looks for `NAME.pic` next to `NAME.ntp` and, if it is there, reads
   only the scene lines' pixels, their SCBs and palettes 9-15 (with `SetMarkGS`) and sets
   `SceneOn` = 2, a still picture; the play loop animates only when `SceneOn` = 1.
+- Intro: `ShowIntro` prints `INTRO.TXT` (CR-ended lines, laid out by `build.sh --intro`)
+  on the startup text screen, and `IntroWait` holds it 240 frames or until a key. Clear
+  `KBDSTRB` first: a key left over from booting otherwise ends the wait at once.
 - `NTPstop` drains pending DOC interrupts. Without that, the machine dies with "unclaimed sound
   interrupt".
 - NinjaTracker+ keeps the MOD's 20-character title as the song name (`short_title`), and NTPPlay

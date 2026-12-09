@@ -20,7 +20,7 @@ how to build, test, and add sound chips or output formats.
 
 ## Building NTPPlay
 
-`NTPPlay/build.sh [--start] [--logo picture [--qr URL]] [disk] [song.ntp ...]` assembles the app and puts it on a ProDOS disk
+`NTPPlay/build.sh [--start] [--intro text] [--logo picture [--qr URL]] [disk] [song.ntp ...]` assembles the app and puts it on a ProDOS disk
 with the songs (default: `out/NTPPlay.po`, an 800K disk, created if missing). Song files are renamed
 to fit ProDOS's 15-character limit, and `.ntp` files already in the folder are replaced. With
 `--start` and a bootable GS/OS hard disk image, NTPPlay goes in as `SYSTEM/Start` with the songs
@@ -45,6 +45,10 @@ On that screen, a playing song gets a driving scene in place of the logo: a suns
 moves by palette cycling and a red sports car that weaves across it. The time of day goes
 round about once a minute (day, sunset, dusk, a starry night, dawn), and the ground darkens
 with the sky.
+
+`--intro "text"` puts a greeting on the startup screen for a few seconds: it is
+word-wrapped and centred, and `|` starts a new paragraph. It goes on the disk as
+`INTRO.TXT`.
 
 A song can have a still picture instead: give it as `song.ntp=picture.pic` and the top 108
 lines of that $C1 picture (palettes 9-15) show while the song plays. `NTPPlay/mkpalms.py

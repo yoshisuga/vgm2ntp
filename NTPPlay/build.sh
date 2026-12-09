@@ -14,6 +14,8 @@
 #               machine boots straight into it; the songs go in SYSTEM next to it
 #   --logo P    show picture P (PNG, JPEG, ...) above the song list: it is converted
 #               by mklogo.py to LOGO.PIC, a super hi-res screen, next to the songs
+#   --intro T   show text T on the startup screen for a few seconds (word-wrapped and
+#               centred; '|' starts a new paragraph); written to the disk as INTRO.TXT
 #   --qr T      with --logo: put a QR code for T (a URL) in the corner of that screen,
 #               under "Converted by VGM2NTP" (needs macOS: made with Core Image)
 # Any .ntp files (and LOGO.PIC) already in the target folder are replaced.
@@ -23,7 +25,7 @@ abspath() { case "$1" in /*) echo "$1" ;; *) echo "$(pwd)/$1" ;; esac; }
 ARGS=""
 PREV=""
 for a in "$@"; do
-    if [ "$PREV" = --qr ]; then ARGS="$ARGS
+    if [ "$PREV" = --qr ] || [ "$PREV" = --intro ]; then ARGS="$ARGS
 $a"                                     # a URL, not a path
     else case "$a" in --*) ARGS="$ARGS
 $a" ;; *=*) ARGS="$ARGS
@@ -44,16 +46,19 @@ START=0
 SONGS=""
 LOGO=""
 QR=""
+INTRO=""
 NEXT=""
 IFS='
 '
 for a in $ARGS; do
     if [ "$NEXT" = logo ]; then LOGO="$a"; NEXT=""; continue; fi
     if [ "$NEXT" = qr ]; then QR="$a"; NEXT=""; continue; fi
+    if [ "$NEXT" = intro ]; then INTRO="$a"; NEXT=""; continue; fi
     case "$a" in
         --start) START=1 ;;
         --logo) NEXT=logo ;;
         --qr) NEXT=qr ;;
+        --intro) NEXT=intro ;;
         *.ntp|*.NTP|*.ntp=*|*.NTP=*) SONGS="$SONGS
 $a" ;;
         *) DISK="$a" ;;
@@ -92,6 +97,26 @@ $CADIUS ADDFILE    "$DISK" $DIR "$TMP/$TARGET#B30000" >/dev/null
 $CADIUS CATALOG "$DISK" | awk 'tolower($1) ~ /\.(ntp|pic)$/ {print $1}' | sort -u | while read -r f; do
     $CADIUS DELETEFILE "$DISK" "$DIR/$f" >/dev/null 2>&1 || true
 done
+
+$CADIUS DELETEFILE "$DISK" "$DIR/INTRO.TXT" >/dev/null 2>&1 || true
+if [ -n "$INTRO" ]; then
+    # lines of at most 36 characters, centred on the 40-column screen and in its 24 rows
+    INTRO="$INTRO" OUT="$TMP/INTRO.TXT#040000" python3 -c '
+import os, textwrap
+lines = []
+for p in os.environ["INTRO"].split("|"):
+    if lines:
+        lines.append("")
+    p = p.strip()
+    n = len(textwrap.wrap(p, 36))
+    w = next(w for w in range(-(-len(p) // n), 37) if len(textwrap.wrap(p, w)) == n)
+    lines += [l.center(40).rstrip() for l in textwrap.wrap(p, w)]   # even lines
+lines = [""] * max(0, (22 - len(lines)) // 2) + lines
+open(os.environ["OUT"], "w").write("\r".join(lines[:24]) + "\r")
+'
+    $CADIUS ADDFILE "$DISK" $DIR "$TMP/INTRO.TXT#040000" >/dev/null
+    echo "    intro -> $DIR/INTRO.TXT"
+fi
 
 $CADIUS DELETEFILE "$DISK" "$DIR/LOGO.PIC" >/dev/null 2>&1 || true
 if [ -n "$LOGO" ]; then

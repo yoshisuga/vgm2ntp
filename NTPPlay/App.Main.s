@@ -76,15 +76,20 @@ Main
             rep   #$20
 
             jsr   TextScreen
+            jsr   ShowIntro            ; INTRO.TXT, if the disk has one
+            bcc   :scan
             ldx   #ROW1+2
             lda   #TitleStr
             jsr   Print
             ldx   #ROW3+2
             lda   #ScanStr
             jsr   Print
-            jsr   ScanSongs
+:scan       jsr   ScanSongs
             jsr   ReadNames
-            jsr   TryLogo
+            lda   IntroShown
+            beq   :logo
+            jsr   IntroWait
+:logo       jsr   TryLogo
 
 ; ------------------------------------------------------------------
 ; Menu: list the songs and wait for a choice
@@ -861,6 +866,99 @@ PlayRowTop  dw    $FFFF,$FFFF,$FFFF,SCENE_LINES+4
             dw    SCENE_LINES+28,$FFFF,SCENE_LINES+40           ; 9 position, 11 loaded
             dw    $FFFF,$FFFF,$FFFF,$FFFF,$FFFF,$FFFF,$FFFF,$FFFF,$FFFF,$FFFF
             dw    188,$FFFF            ; row 22: keys
+
+; ------------------------------------------------------------------
+; ShowIntro: if INTRO.TXT is next to us, show it on the startup text screen in
+; place of the title: one line per row from the top (lines end in CR, at most 40
+; characters; build.sh --intro centres them). Carry clear if shown.
+ShowIntro
+            _OpenGS IntroOpenRec
+            bcc   :open
+            sec
+            rts
+:open       lda   IntroOpenRef
+            sta   IntroReadRef
+            sta   CloseRef
+            _ReadGS IntroReadRec
+            _CloseGS CloseRec
+            ldx   IntroXfer
+            stz   IntroBuf,x           ; end of text
+            stz   IntroRow
+            ldx   #0
+:line       stx   IntroPtr
+:scan       lda   IntroBuf,x
+            and   #$00FF
+            beq   :last
+            cmp   #$0D
+            beq   :eol
+            inx
+            bra   :scan
+:eol        sep   #$20
+            mx    %10
+            lda   #0
+            sta   IntroBuf,x
+            rep   #$20
+            mx    %00
+            inx
+            phx
+            jsr   :print
+            plx
+            lda   IntroRow
+            cmp   #24
+            bcc   :line
+            bra   :done
+:last       jsr   :print
+:done       lda   #1
+            sta   IntroShown
+            clc
+            rts
+:print      lda   IntroRow
+            asl
+            tay
+            ldx   TextRows,y
+            lda   IntroPtr
+            clc
+            adc   #IntroBuf
+            jsr   Print
+            inc   IntroRow
+            rts
+
+; IntroWait: leave the intro up about 4 seconds, or until a key is pressed
+IntroWait
+            sep   #$20                 ; forget a key left over from booting
+            stal  KBDSTRB
+            rep   #$20
+            lda   #240
+            sta   IntroRow
+:w          jsr   WaitFrame
+            ldal  KBD
+            bit   #$0080
+            bne   :key
+            dec   IntroRow
+            bne   :w
+            rts
+:key        sep   #$20
+            stal  KBDSTRB
+            rep   #$20
+            rts
+
+IntroShown  dw    0
+IntroRow    dw    0
+IntroPtr    dw    0
+TextRows    dw    $000,$080,$100,$180,$200,$280,$300,$380  ; text page row offsets
+            dw    $028,$0A8,$128,$1A8,$228,$2A8,$328,$3A8
+            dw    $050,$0D0,$150,$1D0,$250,$2D0,$350,$3D0
+
+IntroOpenRec dw   2
+IntroOpenRef dw   0
+            adrl  IntroPath
+IntroPath   strl  '9:INTRO.TXT'
+IntroReadRec dw   4
+IntroReadRef dw   0
+            adrl  IntroBuf
+            adrl  960
+IntroXfer   adrl  0
+IntroBuf    ds    962
 
 ; ------------------------------------------------------------------
 ; LoadPic: read LOGO.PIC onto the screen again (pixels, SCBs and palettes)
