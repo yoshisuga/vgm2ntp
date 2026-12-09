@@ -1,10 +1,12 @@
 #!/bin/sh
 # Build NTPPlay and put it on a ProDOS disk with one or more songs.
 #
-# Usage: ./build.sh [--start] [--logo picture [--qr text]] [disk_image] [song.ntp ...]
+# Usage: ./build.sh [--start] [--logo picture [--qr text] [--scene]] [disk_image] [song.ntp ...]
 #   song.ntp    any number of songs (default ../out/Test.ntp). Each is copied under a
 #               ProDOS-safe name (letters/digits, at most 15 characters with .ntp);
-#               NTPPlay lists them by the song name stored in the file.
+#               NTPPlay lists them by the song name stored in the file. A song.txt next
+#               to the song (vgm2mod writes one with the composer) goes on the disk with
+#               it, and its first line shows while the song plays.
 #   song.ntp=picture.pic
 #               with --logo: while this song plays, show the top of picture.pic (a $C1
 #               screen, e.g. from mkpalms.py; palettes 9-15) instead of the driving
@@ -16,6 +18,12 @@
 #               by mklogo.py to LOGO.PIC, a super hi-res screen, next to the songs
 #   --intro T   show text T on the startup screen for a few seconds (word-wrapped and
 #               centred; '|' starts a new paragraph); written to the disk as INTRO.TXT
+#   --byline T  a line of at most 22 characters at the right of "Choose a song:",
+#               e.g. a copyright; written to the disk as BYLINE.TXT
+#   --sound F   play sound clip F (any format ffmpeg/afconvert reads, at most 7 s) once
+#               before the song list; mksound.py makes it an NTP, put on the disk as INTRO.SND
+#   --scene     with --logo: show the driving scene (App.Scene.s) while songs play;
+#               otherwise the logo stays at the top
 #   --qr T      with --logo: put a QR code for T (a URL) in the corner of that screen,
 #               under "Converted by VGM2NTP" (needs macOS: made with Core Image)
 # Any .ntp files (and LOGO.PIC) already in the target folder are replaced.
@@ -25,7 +33,7 @@ abspath() { case "$1" in /*) echo "$1" ;; *) echo "$(pwd)/$1" ;; esac; }
 ARGS=""
 PREV=""
 for a in "$@"; do
-    if [ "$PREV" = --qr ] || [ "$PREV" = --intro ]; then ARGS="$ARGS
+    if [ "$PREV" = --qr ] || [ "$PREV" = --intro ] || [ "$PREV" = --byline ]; then ARGS="$ARGS
 $a"                                     # a URL, not a path
     else case "$a" in --*) ARGS="$ARGS
 $a" ;; *=*) ARGS="$ARGS
@@ -43,10 +51,13 @@ APP_PATH="$(pwd)/$APP_NAME"
 
 DISK=""
 START=0
+SCENE=""
+SOUND=""
 SONGS=""
 LOGO=""
 QR=""
 INTRO=""
+BYLINE=""
 NEXT=""
 IFS='
 '
@@ -54,11 +65,16 @@ for a in $ARGS; do
     if [ "$NEXT" = logo ]; then LOGO="$a"; NEXT=""; continue; fi
     if [ "$NEXT" = qr ]; then QR="$a"; NEXT=""; continue; fi
     if [ "$NEXT" = intro ]; then INTRO="$a"; NEXT=""; continue; fi
+    if [ "$NEXT" = sound ]; then SOUND="$a"; NEXT=""; continue; fi
+    if [ "$NEXT" = byline ]; then BYLINE="$a"; NEXT=""; continue; fi
     case "$a" in
         --start) START=1 ;;
+        --scene) SCENE=--scene ;;
         --logo) NEXT=logo ;;
         --qr) NEXT=qr ;;
         --intro) NEXT=intro ;;
+        --sound) NEXT=sound ;;
+        --byline) NEXT=byline ;;
         *.ntp|*.NTP|*.ntp=*|*.NTP=*) SONGS="$SONGS
 $a" ;;
         *) DISK="$a" ;;
@@ -93,8 +109,8 @@ cp "$APP_PATH" "$TMP/$TARGET#B30000"
 $CADIUS DELETEFILE "$DISK" $DIR/$TARGET >/dev/null 2>&1 || true
 $CADIUS ADDFILE    "$DISK" $DIR "$TMP/$TARGET#B30000" >/dev/null
 
-# remove the songs (and song pictures) a previous build left in the folder
-$CADIUS CATALOG "$DISK" | awk 'tolower($1) ~ /\.(ntp|pic)$/ {print $1}' | sort -u | while read -r f; do
+# remove the songs (with their pictures and lower-case .txt info) a previous build left
+$CADIUS CATALOG "$DISK" | awk 'tolower($1) ~ /\.(ntp|pic)$/ || $1 ~ /\.txt$/ {print $1}' | sort -u | while read -r f; do
     $CADIUS DELETEFILE "$DISK" "$DIR/$f" >/dev/null 2>&1 || true
 done
 
@@ -118,12 +134,28 @@ open(os.environ["OUT"], "w").write("\r".join(lines[:24]) + "\r")
     echo "    intro -> $DIR/INTRO.TXT"
 fi
 
+$CADIUS DELETEFILE "$DISK" "$DIR/CREDITS.TXT" >/dev/null 2>&1 || true
+$CADIUS DELETEFILE "$DISK" "$DIR/INTRO.SND" >/dev/null 2>&1 || true
+if [ -n "$SOUND" ]; then
+    python3 mksound.py "$SOUND" "$TMP/INTRO.SND#060000"
+    $CADIUS ADDFILE "$DISK" $DIR "$TMP/INTRO.SND#060000" >/dev/null
+    echo "    $SOUND -> $DIR/INTRO.SND"
+fi
+
+$CADIUS DELETEFILE "$DISK" "$DIR/BYLINE.TXT" >/dev/null 2>&1 || true
+if [ -n "$BYLINE" ]; then
+    [ ${#BYLINE} -le 22 ] || echo "warning: byline cut to 22 characters: $BYLINE" >&2
+    printf '%s\r' "$(printf '%s' "$BYLINE" | cut -c1-22)" > "$TMP/BYLINE.TXT#040000"
+    $CADIUS ADDFILE "$DISK" $DIR "$TMP/BYLINE.TXT#040000" >/dev/null
+    echo "    byline -> $DIR/BYLINE.TXT"
+fi
+
 $CADIUS DELETEFILE "$DISK" "$DIR/LOGO.PIC" >/dev/null 2>&1 || true
 if [ -n "$LOGO" ]; then
     if [ -n "$QR" ]; then
-        python3 mklogo.py "$LOGO" "$TMP/LOGO.PIC#C10000" --qr "$QR"
+        python3 mklogo.py "$LOGO" "$TMP/LOGO.PIC#C10000" --qr "$QR" $SCENE
     else
-        python3 mklogo.py "$LOGO" "$TMP/LOGO.PIC#C10000"
+        python3 mklogo.py "$LOGO" "$TMP/LOGO.PIC#C10000" $SCENE
     fi
     $CADIUS ADDFILE "$DISK" $DIR "$TMP/LOGO.PIC#C10000" >/dev/null
     echo "    $LOGO -> $DIR/LOGO.PIC"
@@ -141,6 +173,12 @@ echo "$SONGS" | while read -r song; do
     cp "$song" "$TMP/$name.ntp#060000"
     $CADIUS ADDFILE "$DISK" $DIR "$TMP/$name.ntp#060000" >/dev/null
     echo "    $song -> $DIR/$name.ntp"
+    txt="${song%.*}.txt"
+    if [ -f "$txt" ]; then
+        tr '\n' '\r' < "$txt" > "$TMP/$name.txt#040000"
+        $CADIUS ADDFILE "$DISK" $DIR "$TMP/$name.txt#040000" >/dev/null
+        echo "    $txt -> $DIR/$name.txt"
+    fi
     if [ -n "$pic" ]; then
         cp "$pic" "$TMP/$name.pic#C10000"
         $CADIUS ADDFILE "$DISK" $DIR "$TMP/$name.pic#C10000" >/dev/null

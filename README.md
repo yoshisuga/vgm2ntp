@@ -20,7 +20,7 @@ how to build, test, and add sound chips or output formats.
 
 ## Building NTPPlay
 
-`NTPPlay/build.sh [--start] [--intro text] [--logo picture [--qr URL]] [disk] [song.ntp ...]` assembles the app and puts it on a ProDOS disk
+`NTPPlay/build.sh [--start] [--intro text] [--sound clip] [--byline text] [--logo picture [--qr URL] [--scene]] [disk] [song.ntp ...]` assembles the app and puts it on a ProDOS disk
 with the songs (default: `out/NTPPlay.po`, an 800K disk, created if missing). Song files are renamed
 to fit ProDOS's 15-character limit, and `.ntp` files already in the folder are replaced. With
 `--start` and a bootable GS/OS hard disk image, NTPPlay goes in as `SYSTEM/Start` with the songs
@@ -32,7 +32,7 @@ NTPPlay/build.sh --start out/NTPPlayBoot.hdv out/*.ntp
 
 `--logo picture` (PNG, JPEG, ...) shows the picture above the song list: `mklogo.py` turns it
 into `LOGO.PIC`, a super hi-res screen with a palette per 10 lines, and NTPPlay draws the list
-under it with QuickDraw II. Without a logo, or with more than 9 songs, the list stays on the
+under it with QuickDraw II. Without a logo, or with more than 10 songs, the list stays on the
 40-column text screen. The picture goes on the disk only; keep it out of the repository.
 `--qr URL` adds a QR code for the URL in the lower right corner, under "Converted by VGM2NTP"
 (the code is made with Core Image, so this needs macOS):
@@ -41,7 +41,8 @@ under it with QuickDraw II. Without a logo, or with more than 9 songs, the list 
 NTPPlay/build.sh --start --logo logo.jpg --qr https://github.com/yoshisuga/vgm2ntp out/Boot.hdv out/*.ntp
 ```
 
-On that screen, a playing song gets a driving scene in place of the logo: a sunset road that
+With `--scene`, a playing song gets a driving scene in place of the logo (without it, the
+logo stays at the top): a sunset road that
 moves by palette cycling and a red sports car that weaves across it. The time of day goes
 round about once a minute (day, sunset, dusk, a starry night, dawn), and the ground darkens
 with the sky.
@@ -49,6 +50,15 @@ with the sky.
 `--intro "text"` puts a greeting on the startup screen for a few seconds: it is
 word-wrapped and centred, and `|` starts a new paragraph. It goes on the disk as
 `INTRO.TXT`.
+
+`--sound clip.m4a` plays a short clip (at most 7 seconds, any format ffmpeg or afconvert reads)
+once at startup, with the logo up and before the list. `NTPPlay/mksound.py` turns it into a
+one-sample NTP, stored on the disk as `INTRO.SND`; a key skips it.
+
+`--byline "(C) 1986 SEGA"` (at most 22 characters) goes at the right of "Choose a song:"; it
+is kept on the disk in `BYLINE.TXT`. The converter writes `Song.txt` next to the MOD with
+the composer from the VGM's GD3 tag ("Music: ..."); `build.sh` copies it onto the disk with
+the song, and NTPPlay shows its first line (at most 29 characters) while the song plays.
 
 A song can have a still picture instead: give it as `song.ntp=picture.pic` and the top 108
 lines of that $C1 picture (palettes 9-15) show while the song plays. `NTPPlay/mkpalms.py

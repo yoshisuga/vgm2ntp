@@ -49,10 +49,11 @@ ROW5        equ   $280
 ROW7        equ   $380
 ROW9        equ   $0A8
 ROW11       equ   $1A8
+ROW13       equ   $2A8
 ROW22       equ   $350
 
 LOGOH       equ   80                   ; lines the logo takes (mklogo.py LOGO_LINES)
-GFXMAX      equ   9                    ; most songs the logo screen has rows for
+GFXMAX      equ   10                   ; most songs the logo screen has rows for
 QRLEFT      equ   254                  ; QR code corner (mklogo.py QR_LEFT / QR_TOP)
 QRTOP       equ   134
 
@@ -86,10 +87,12 @@ Main
             jsr   Print
 :scan       jsr   ScanSongs
             jsr   ReadNames
+            jsr   LoadByline
             lda   IntroShown
             beq   :logo
             jsr   IntroWait
 :logo       jsr   TryLogo
+            jsr   IntroSound           ; INTRO.SND, if the disk has one
 
 ; ------------------------------------------------------------------
 ; Menu: list the songs and wait for a choice
@@ -157,6 +160,7 @@ Menu
             cmp   SongCount
             bcc   :row
 
+            jsr   ShowByline
             ldx   #ROW22+2
             lda   #MenuKeyStr
             jsr   Print
@@ -308,6 +312,8 @@ PlaySong
             beq   :noscene
             jsr   SongPic              ; the song's own picture, if it has one
             bcc   :noscene
+            lda   HasScene             ; else the driving scene, if LOGO.PIC asks for it
+            beq   :noscene
             jsr   SceneStart
 :noscene
 
@@ -326,6 +332,7 @@ PlaySong
             ldx   #ROW22+2
             lda   #BackStr
             jsr   Print
+            jsr   SongInfo             ; e.g. the composer
 
 ; ---- show position until a key is pressed
             ldx   #ROW9+2
@@ -855,16 +862,17 @@ DcY         dw    0
 ; title row is where the logo is)
 GfxRowTop   dw    $FFFF,$FFFF,$FFFF,LOGOH+2
             dw    $FFFF
-            dw    LOGOH+14,LOGOH+24,LOGOH+34,LOGOH+44,LOGOH+54  ; rows 5-13: songs
-            dw    LOGOH+64,LOGOH+74,LOGOH+84,LOGOH+94
-            dw    $FFFF,$FFFF,$FFFF,$FFFF,$FFFF,$FFFF,$FFFF,$FFFF
+            dw    LOGOH+14,LOGOH+23,LOGOH+32,LOGOH+41,LOGOH+50  ; rows 5-14: songs
+            dw    LOGOH+59,LOGOH+68,LOGOH+77,LOGOH+86,LOGOH+95
+            dw    $FFFF,$FFFF,$FFFF,$FFFF,$FFFF,$FFFF,$FFFF
             dw    188,$FFFF            ; row 22: keys
 
 ; rows on the playing screen, under the driving scene
 PlayRowTop  dw    $FFFF,$FFFF,$FFFF,SCENE_LINES+4
             dw    $FFFF,SCENE_LINES+4,$FFFF,SCENE_LINES+16,$FFFF  ; 5 song, 7 playing
             dw    SCENE_LINES+28,$FFFF,SCENE_LINES+40           ; 9 position, 11 loaded
-            dw    $FFFF,$FFFF,$FFFF,$FFFF,$FFFF,$FFFF,$FFFF,$FFFF,$FFFF,$FFFF
+            dw    $FFFF,SCENE_LINES+56                         ; 13 song info
+            dw    $FFFF,$FFFF,$FFFF,$FFFF,$FFFF,$FFFF,$FFFF,$FFFF
             dw    188,$FFFF            ; row 22: keys
 
 ; ------------------------------------------------------------------
@@ -922,6 +930,226 @@ ShowIntro
             jsr   Print
             inc   IntroRow
             rts
+
+; LoadByline: read the first line of BYLINE.TXT, if there is one (e.g. a copyright)
+LoadByline
+            stz   HasByline
+            _OpenGS BylOpenRec
+            bcc   :open
+            rts
+:open       lda   BylOpenRef
+            sta   BylReadRef
+            sta   CloseRef
+            _ReadGS BylReadRec
+            _CloseGS CloseRec
+            ldx   BylXfer
+            jsr   CutLine
+            cpy   #23                  ; at most 22 characters
+            bcc   :len
+            ldy   #22
+:len        sty   BylLen
+            tya
+            beq   :none
+            inc   HasByline
+            ldy   #0                   ; keep it: TextLine is used again for songs
+:c          lda   TextLine,y
+            sta   BylineText,y
+            iny
+            iny
+            cpy   #22
+            bcc   :c
+            stz   BylineText+22
+            ldx   BylLen
+            stz   BylineText,x
+:none       rts
+
+; CutLine: X = bytes read into the buffer at TextLine; end the text at its first CR
+; (or at X); Y = its length
+CutLine
+            stz   TextLine,x
+            ldy   #0
+:c          lda   TextLine,y
+            and   #$00FF
+            beq   :end
+            cmp   #$0D
+            beq   :end
+            cmp   #$0A
+            beq   :end
+            iny
+            bra   :c
+:end        sep   #$20
+            mx    %10
+            lda   #0
+            sta   TextLine,y
+            rep   #$20
+            mx    %00
+            rts
+
+; ShowByline: the byline, right-aligned on the "Choose a song:" row
+ShowByline
+            lda   HasByline
+            beq   :done
+            lda   #ROW3+39
+            sec
+            sbc   BylLen
+            tax
+            lda   #BylineText
+            jsr   Print
+:done       rts
+
+; SongInfo: if SONG.txt is next to SONG.ntp, show its first line (e.g. "Music: ...")
+; on the playing screen, under "Loaded at"
+SongInfo
+            lda   PathLen              ; "9:NAME.ntp" -> "9:NAME.txt"
+            sta   InfoLen
+            tax
+            ldy   #0
+            sep   #$20
+            mx    %10
+:c          lda   PathChars,y
+            sta   InfoChars,y
+            iny
+            cpy   InfoLen
+            bcc   :c
+            lda   #'T'
+            sta   InfoChars-3,x
+            lda   #'X'
+            sta   InfoChars-2,x
+            lda   #'T'
+            sta   InfoChars-1,x
+            rep   #$20
+            mx    %00
+            _OpenGS InfoOpenRec
+            bcs   :done
+            lda   InfoOpenRef
+            sta   BylReadRef
+            sta   CloseRef
+            _ReadGS BylReadRec
+            _CloseGS CloseRec
+            ldx   BylXfer
+            jsr   CutLine
+            cpy   #30                  ; at most 29 characters: the QR code is right of it
+            bcc   :short
+            sep   #$20
+            mx    %10
+            lda   #0
+            sta   TextLine+29
+            rep   #$20
+            mx    %00
+:short      ldx   #ROW13+2
+            lda   #TextLine
+            jsr   Print
+:done       rts
+
+HasByline   dw    0
+BylLen      dw    0
+BylineText  ds    26
+BylOpenRec  dw    2
+BylOpenRef  dw    0
+            adrl  BylPath
+BylPath     strl  '9:BYLINE.TXT'
+BylReadRec  dw    4
+BylReadRef  dw    0
+            adrl  TextLine
+            adrl  64
+BylXfer     adrl  0
+TextLine    ds    66
+InfoOpenRec dw    2
+InfoOpenRef dw    0
+            adrl  InfoPath
+InfoPath
+InfoLen     dw    0
+InfoChars   ds    34
+
+; IntroSound: if INTRO.SND (an NTP made by mksound.py) is next to us, play it once:
+; until the song reaches position 1, a key is pressed, or 10 seconds have passed
+IntroSound
+            _OpenGS SndOpenRec
+            bcc   :open
+            rts
+:open       lda   SndOpenRef
+            sta   EofRef
+            sta   ReadRef
+            sta   CloseRef
+            _GetEOFGS EofRec
+            bcs   :close
+            PushLong #0                ; result space
+            PushLong EofVal
+            PushWord MyUserId
+            PushWord #$C008            ; locked, fixed, not in special memory (as songs)
+            PushLong #0
+            _NewHandle
+            bcc   :mem
+            pla
+            pla
+:close      _CloseGS CloseRec
+            rts
+:mem        pla
+            sta   SongHandle
+            pla
+            sta   SongHandle+2
+            lda   SongHandle           ; dereference the handle
+            sta   dpPtr
+            lda   SongHandle+2
+            sta   dpPtr+2
+            ldy   #2
+            lda   [dpPtr],y
+            tax
+            lda   [dpPtr]
+            sta   dpPtr
+            stx   dpPtr+2
+            sta   ReadBuf
+            stx   ReadBuf+2
+            lda   EofVal
+            sta   ReadReq
+            lda   EofVal+2
+            sta   ReadReq+2
+            _ReadGS ReadRec
+            php
+            _CloseGS CloseRec
+            plp
+            bcs   :free
+            ldx   dpPtr
+            ldy   dpPtr+2
+            lda   #0
+            jsl   NinjaTrackerPlus     ; NTPprepare
+            rep   #$30
+            bcs   :free
+            lda   #0
+            jsl   NinjaTrackerPlus+3   ; NTPplay
+            rep   #$30
+            lda   #600
+            sta   SndWait
+            sep   #$20
+            stal  KBDSTRB
+            rep   #$20
+:wait       jsr   WaitFrame
+            jsl   NinjaTrackerPlus+18  ; NTPgetsongpos
+            rep   #$30
+            stx   dpInfo
+            sty   dpInfo+2
+            ldy   #4
+            lda   [dpInfo],y
+            and   #$00FF
+            bne   :stop                ; the clip's pattern is over
+            ldal  KBD
+            bit   #$0080
+            bne   :key
+            dec   SndWait
+            bne   :wait
+            bra   :stop
+:key        sep   #$20
+            stal  KBDSTRB
+            rep   #$20
+:stop       jsl   NinjaTrackerPlus+6   ; NTPstop
+            rep   #$30
+:free       jmp   FreeSong
+
+SndWait     dw    0
+SndOpenRec  dw    2
+SndOpenRef  dw    0
+            adrl  SndPath
+SndPath     strl  '9:INTRO.SND'
 
 ; IntroWait: leave the intro up about 4 seconds, or until a key is pressed
 IntroWait
@@ -1365,7 +1593,15 @@ TryLogo
             bne   :noqr
             lda   #1
             sta   HasQR
-:noqr
+:noqr       sep   #$20                 ; and an 'S' in the second for the driving scene
+            ldal  $E19DC9
+            rep   #$20
+            and   #$00FF
+            cmp   #'S'
+            bne   :noscn
+            lda   #1
+            sta   HasScene
+:noscn
             PushWord #15
             Tool  $A004                ; SetForeColor: palette 0 colour 15
             PushWord #0
@@ -1428,13 +1664,14 @@ KeyStr      asc   'Press any key to quit'
             dfb   0
 BackStr     asc   'Any key: back to the list'
             dfb   0
-ErrOpenStr  asc   'Could not open the song file'
+; at most 24 characters: the caption starts at column 26 on the logo screen
+ErrOpenStr  asc   'Cannot open the song'
             dfb   0
-ErrReadStr  asc   'Could not read the song file'
+ErrReadStr  asc   'Cannot read the song'
             dfb   0
-ErrMemStr   asc   'Not enough memory for the song'
+ErrMemStr   asc   'Not enough memory'
             dfb   0
-ErrPrepStr  asc   'NTPprepare rejected the file'
+ErrPrepStr  asc   'NTPprepare rejected it'
             dfb   0
 ErrCodeStr  asc   'Error code: $'
             dfb   0
@@ -1522,6 +1759,7 @@ CurPos      dw    0
 ShownPos    dw    0
 GfxMode     dw    0
 HasQR       dw    0
+HasScene    dw    0
 QdOn        dw    0
 QdDP        dw    0
 MyBank      dw    0

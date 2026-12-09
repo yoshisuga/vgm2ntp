@@ -13,10 +13,14 @@ corner: black modules of 2x2 pixels on white, with a 2-module margin), and the f
 byte is set to 'Q'. NTPPlay then leaves that corner alone and writes "Converted by
 VGM2NTP" above the code. The code is made by qrmatrix.swift (Core Image, so macOS only).
 
+With --scene, the second spare byte is set to 'S': NTPPlay then shows the driving scene
+(App.Scene.s) while a song plays. Without it the logo stays at the top of the playing
+screen (a song's own NAME.pic still replaces it).
+
 Output: an unpacked $C1/$0000 picture (32000 bytes of pixels, 200 SCBs, 56 spare bytes,
 16 palettes of 16 colours) = 32768 bytes.
 
-Usage: mklogo.py image.png LOGO.PIC [--qr TEXT]
+Usage: mklogo.py image.png LOGO.PIC [--qr TEXT] [--scene]
 """
 import os
 import subprocess
@@ -62,7 +66,7 @@ def put_qr(pixels, text):
     return n, size
 
 
-def main(src, dst, qr=None):
+def main(src, dst, qr=None, scene=False):
     img = Image.open(src).convert('RGB')
     w, h = img.size
     scale = min(LOGO_LINES / h, WIDTH / (w * PIXEL_ASPECT))
@@ -100,6 +104,8 @@ def main(src, dst, qr=None):
         n, size = put_qr(pixels, qr)
         spare[0] = ord('Q')
         print('QR code %dx%d modules, %d pixels square: %s' % (n, n, size, qr))
+    if scene:
+        spare[1] = ord('S')
     data = bytes(pixels) + bytes(scbs) + bytes(spare) + pals
     assert len(data) == 32768
     open(dst, 'wb').write(data)
@@ -115,6 +121,9 @@ if __name__ == '__main__':
             sys.exit(__doc__)
         qr = a[i + 1]
         del a[i:i + 2]
+    scene = '--scene' in a
+    if scene:
+        a.remove('--scene')
     if len(a) != 2:
         sys.exit(__doc__)
-    main(a[0], a[1], qr)
+    main(a[0], a[1], qr, scene)

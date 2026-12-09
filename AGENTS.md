@@ -125,6 +125,9 @@ Voice numbers in use:
 | 46–48 | YM2608 SSG |
 | 56–58 | YM2608 SSG noise/drums |
 
+Song ends: notes that start on or after the VGM's last row are dropped: they are the next
+time round the loop and would otherwise get a pattern of their own and ring through it.
+
 Known gaps: the YM2608 rhythm unit and ADPCM-B are not converted (the converter warns), and a
 dual YM2203 converts only the first chip.
 
@@ -165,7 +168,8 @@ about 26 kHz with 32 oscillators, and stops at a zero sample byte.
 - Logo screen: with `LOGO.PIC` (from `mklogo.py`, `LOGO_LINES` = `LOGOH`) and at most
   `GFXMAX` songs, NTPPlay starts QuickDraw II and draws text through `PutChar`, which maps
   the 40-column text layout to cells under the logo (`GfxRowTop`).
-- Driving scene (playing screen, logo mode only): `SceneData` is copied over the top
+- Driving scene (playing screen, logo mode only, when `LOGO.PIC`'s second spare byte is
+  'S' from `mklogo.py --scene`): `SceneData` is copied over the top
   `SCENE_LINES` lines; each road line uses palette 10-13 by its depth band (`RoadSCB`),
   with colours 1-3 for grass, road and rumble and 4-15 for the car. The road moves by
   copying the next 4 palettes of `RoadPals` into 10-13 every `CYCLE_FRAMES` frames,
@@ -181,6 +185,13 @@ about 26 kHz with 32 oscillators, and stops at a zero sample byte.
 - Intro: `ShowIntro` prints `INTRO.TXT` (CR-ended lines, laid out by `build.sh --intro`)
   on the startup text screen, and `IntroWait` holds it 240 frames or until a key. Clear
   `KBDSTRB` first: a key left over from booting otherwise ends the wait at once.
+- Byline and song info: `ShowByline` prints `BYLINE.TXT` right-aligned on the list's row 3.
+  `SongInfo` prints the first line of `NAME.txt` (from `write_info` in vgm2mod: the GD3
+  composer) on row 13 of the playing screen. `build.sh` removes only lower-case `.txt`
+  files when cleaning a folder, so GS/OS files in SYSTEM are left alone.
+- Intro sound: `IntroSound` loads `INTRO.SND` (an NTP from `mksound.py`: the clip at row 0
+  of pattern 0, a pattern break after it, an empty pattern 1) like a song, plays it and
+  stops when the song position reaches 1, a key is pressed, or after 600 frames.
 - `NTPstop` drains pending DOC interrupts. Without that, the machine dies with "unclaimed sound
   interrupt".
 - NinjaTracker+ keeps the MOD's 20-character title as the song name (`short_title`), and NTPPlay
