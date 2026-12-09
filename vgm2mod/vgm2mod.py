@@ -943,6 +943,15 @@ def short_title(gd3, path):
     return title[:20]
 
 
+def write_info(path, gd3):
+    """Song.txt next to the MOD: "Music: <composer>" from the GD3 tag, which NTPPlay
+    shows while the song plays (build.sh puts it on the disk with the song)."""
+    author = gd3[6].strip() if len(gd3) > 6 else ''
+    if author:
+        with open(path, 'w') as f:
+            f.write('Music: %s\n' % author.encode('ascii', 'replace').decode())
+
+
 def write_mod(path, title, instruments, patterns, order, channels):
     out = bytearray()
     out += title.encode('ascii', 'replace')[:20].ljust(20, b'\0')
@@ -1290,6 +1299,15 @@ def main():
     first_pcm = len(tracks)
 
     end_row = row_of(vgm.end_time)
+    # notes struck as the VGM ends belong to the next time round the loop, which the start
+    # of the song already plays; kept, they would get a pattern of their own and ring
+    # through it before the song restarts
+    late = [n for n in fm_notes + ssg_notes + pcm_notes if row_of(n.t) >= end_row]
+    if late:
+        log('note: %d note(s) start at the end of the VGM; dropped' % len(late))
+        fm_notes = [n for n in fm_notes if row_of(n.t) < end_row]
+        ssg_notes = [n for n in ssg_notes if row_of(n.t) < end_row]
+        pcm_notes = [n for n in pcm_notes if row_of(n.t) < end_row]
     total_rows = max([row_of(n.t) + 1 for n in fm_notes + ssg_notes + pcm_notes] + [end_row])
     total_rows = (total_rows + 63) // 64 * 64
 
@@ -1501,6 +1519,7 @@ def main():
 
     out = opts.output or os.path.splitext(opts.vgm)[0] + '.mod'
     write_mod(out, mod_title, instruments, patterns, order, nch_mod)
+    write_info(os.path.splitext(out)[0] + '.txt', vgm.gd3)
     sample_bytes = sum(len(i.data) for i in instruments)
     log('instruments (%d, %d bytes of sample data):' % (len(instruments), sample_bytes))
     for ins in instruments:
