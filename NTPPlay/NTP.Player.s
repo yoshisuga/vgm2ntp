@@ -767,7 +767,11 @@ setup_register_tables   = *
                         ldy #0                          ;setup mapping: which oscillator is which track?
 ]loop                   ldx track_oscillators,y
                         tya
-                        sta oscillator_trk_tbl,x
+                        sep #$20                        ;vgm2ntp fix: the table holds a byte per oscillator;
+                        sta oscillator_trk_tbl,x        ;a 16-bit store also zeroed the next oscillator's
+                        rep #$20                        ;entry, so a track set up later on a lower oscillator
+                                                        ;(1-osc tracks after 2-osc ones) sent another track's
+                                                        ;interrupts to track 0: a streamed sample then hung
                         iny
                         iny
                         cpy number_of_tracks2

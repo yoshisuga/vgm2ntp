@@ -1,22 +1,36 @@
 #!/bin/sh
 # Build NTPPlay and put it on a ProDOS disk with one or more songs.
 #
-# Usage: ./build.sh [--start] [disk_image] [song.ntp ...]
+# Usage: ./build.sh [--start] [--logo picture [--qr text]] [disk_image] [song.ntp ...]
 #   song.ntp    any number of songs (default ../out/Test.ntp). Each is copied under a
 #               ProDOS-safe name (letters/digits, at most 15 characters with .ntp);
 #               NTPPlay lists them by the song name stored in the file.
+#   song.ntp=picture.pic
+#               with --logo: while this song plays, show the top of picture.pic (a $C1
+#               screen, e.g. from mkpalms.py; palettes 9-15) instead of the driving
+#               scene. It goes on the disk next to the song, with the same name.
 #   disk_image  defaults to ../out/NTPPlay.po (created as an 800K volume /NTPPLAY)
 #   --start     install NTPPlay as SYSTEM/Start on a bootable GS/OS image, so the
 #               machine boots straight into it; the songs go in SYSTEM next to it
-# Any .ntp files already in the target folder are replaced.
+#   --logo P    show picture P (PNG, JPEG, ...) above the song list: it is converted
+#               by mklogo.py to LOGO.PIC, a super hi-res screen, next to the songs
+#   --qr T      with --logo: put a QR code for T (a URL) in the corner of that screen,
+#               under "Converted by VGM2NTP" (needs macOS: made with Core Image)
+# Any .ntp files (and LOGO.PIC) already in the target folder are replaced.
 set -e
 abspath() { case "$1" in /*) echo "$1" ;; *) echo "$(pwd)/$1" ;; esac; }
 # paths are taken relative to where the script is run from
 ARGS=""
+PREV=""
 for a in "$@"; do
-    case "$a" in --*) ARGS="$ARGS
-$a" ;; *) ARGS="$ARGS
+    if [ "$PREV" = --qr ]; then ARGS="$ARGS
+$a"                                     # a URL, not a path
+    else case "$a" in --*) ARGS="$ARGS
+$a" ;; *=*) ARGS="$ARGS
+$(abspath "${a%%=*}")=$(abspath "${a#*=}")" ;; *) ARGS="$ARGS
 $(abspath "$a")" ;; esac
+    fi
+    PREV="$a"
 done
 cd "$(dirname "$0")"
 MERLIN="./Merlin32-1.1"
@@ -28,12 +42,19 @@ APP_PATH="$(pwd)/$APP_NAME"
 DISK=""
 START=0
 SONGS=""
+LOGO=""
+QR=""
+NEXT=""
 IFS='
 '
 for a in $ARGS; do
+    if [ "$NEXT" = logo ]; then LOGO="$a"; NEXT=""; continue; fi
+    if [ "$NEXT" = qr ]; then QR="$a"; NEXT=""; continue; fi
     case "$a" in
         --start) START=1 ;;
-        *.ntp|*.NTP) SONGS="$SONGS
+        --logo) NEXT=logo ;;
+        --qr) NEXT=qr ;;
+        *.ntp|*.NTP|*.ntp=*|*.NTP=*) SONGS="$SONGS
 $a" ;;
         *) DISK="$a" ;;
     esac
@@ -67,13 +88,26 @@ cp "$APP_PATH" "$TMP/$TARGET#B30000"
 $CADIUS DELETEFILE "$DISK" $DIR/$TARGET >/dev/null 2>&1 || true
 $CADIUS ADDFILE    "$DISK" $DIR "$TMP/$TARGET#B30000" >/dev/null
 
-# remove the songs a previous build left in the folder
-$CADIUS CATALOG "$DISK" | awk 'tolower($1) ~ /\.ntp$/ {print $1}' | sort -u | while read -r f; do
+# remove the songs (and song pictures) a previous build left in the folder
+$CADIUS CATALOG "$DISK" | awk 'tolower($1) ~ /\.(ntp|pic)$/ {print $1}' | sort -u | while read -r f; do
     $CADIUS DELETEFILE "$DISK" "$DIR/$f" >/dev/null 2>&1 || true
 done
 
+$CADIUS DELETEFILE "$DISK" "$DIR/LOGO.PIC" >/dev/null 2>&1 || true
+if [ -n "$LOGO" ]; then
+    if [ -n "$QR" ]; then
+        python3 mklogo.py "$LOGO" "$TMP/LOGO.PIC#C10000" --qr "$QR"
+    else
+        python3 mklogo.py "$LOGO" "$TMP/LOGO.PIC#C10000"
+    fi
+    $CADIUS ADDFILE "$DISK" $DIR "$TMP/LOGO.PIC#C10000" >/dev/null
+    echo "    $LOGO -> $DIR/LOGO.PIC"
+fi
+
 echo "$SONGS" | while read -r song; do
     [ -n "$song" ] || continue
+    pic=""
+    case "$song" in *=*) pic="${song#*=}"; song="${song%%=*}" ;; esac
     base=$(basename "$song" | sed 's/\.[nN][tT][pP]$//; s/[^A-Za-z0-9]//g' | cut -c1-11)
     case "$base" in [A-Za-z]*) ;; *) base="S$base" ;; esac
     base=$(echo "$base" | cut -c1-11)
@@ -82,6 +116,11 @@ echo "$SONGS" | while read -r song; do
     cp "$song" "$TMP/$name.ntp#060000"
     $CADIUS ADDFILE "$DISK" $DIR "$TMP/$name.ntp#060000" >/dev/null
     echo "    $song -> $DIR/$name.ntp"
+    if [ -n "$pic" ]; then
+        cp "$pic" "$TMP/$name.pic#C10000"
+        $CADIUS ADDFILE "$DISK" $DIR "$TMP/$name.pic#C10000" >/dev/null
+        echo "    $pic -> $DIR/$name.pic"
+    fi
 done
 
 echo "==> Done."

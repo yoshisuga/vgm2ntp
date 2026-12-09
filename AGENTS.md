@@ -156,6 +156,28 @@ about 26 kHz with 32 oscillators, and stops at a zero sample byte.
   the Memory Manager can place it on the text page that NTPPlay draws on (seen under the Finder).
 - The player's relocatable segment is padded with `ds $100` so its self-modified operands are
   never assembled as direct-page addresses. The player runs with DP = `$C000`. Keep that padding.
+- Player fix: `setup_register_tables` filled `oscillator_trk_tbl` (a byte per oscillator)
+  with 16-bit stores, so each store zeroed the next oscillator's entry. When ntpconverter puts
+  a one-oscillator track on a lower oscillator than an earlier two-oscillator track (Out Run's
+  Passing Breeze: track 11 on oscillator 17, track 9 on 18-19), that track's interrupts went
+  to track 0 and the first streamed sample on it hung the player. The store is now 8-bit.
+  Players built from NinjaForce's unpatched source still have the bug.
+- Logo screen: with `LOGO.PIC` (from `mklogo.py`, `LOGO_LINES` = `LOGOH`) and at most
+  `GFXMAX` songs, NTPPlay starts QuickDraw II and draws text through `PutChar`, which maps
+  the 40-column text layout to cells under the logo (`GfxRowTop`).
+- Driving scene (playing screen, logo mode only): `SceneData` is copied over the top
+  `SCENE_LINES` lines; each road line uses palette 10-13 by its depth band (`RoadSCB`),
+  with colours 1-3 for grass, road and rumble and 4-15 for the car. The road moves by
+  copying the next 4 palettes of `RoadPals` into 10-13 every `CYCLE_FRAMES` frames,
+  from the set for the current light level. Every `SKY_FRAMES` frames the time of day
+  moves on: the next of `SkyPals` (blended between key times in `mkscene.py`) goes into
+  palette 9, and `RoadLight` picks the road's light level for that step, and `DrawCar` redraws the masked
+  car from `SceneData` with a margin byte each side. Going back to the menu reloads
+  `LOGO.PIC`. Merlin evaluates expressions left to right: write `$E19E00+320`, not
+  `$E19E00+10*32`, and group with `{}`.
+- Song pictures: `SongPic` looks for `NAME.pic` next to `NAME.ntp` and, if it is there, reads
+  only the scene lines' pixels, their SCBs and palettes 9-15 (with `SetMarkGS`) and sets
+  `SceneOn` = 2, a still picture; the play loop animates only when `SceneOn` = 1.
 - `NTPstop` drains pending DOC interrupts. Without that, the machine dies with "unclaimed sound
   interrupt".
 - NinjaTracker+ keeps the MOD's 20-character title as the song name (`short_title`), and NTPPlay

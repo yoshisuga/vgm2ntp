@@ -4,6 +4,13 @@
 ; the song name stored in each file's header. 1-9 / A-G loads the song into a
 ; locked handle and hands it to NinjaTrackerPlus (NTPprepare / NTPplay); any key
 ; stops it and goes back to the list. Esc or Q quits.
+;
+; With a LOGO.PIC (a $C1 super hi-res screen made by mklogo.py) in the same folder
+; and no more than GFXMAX songs, the screens are drawn on super hi-res under the
+; logo with QuickDraw II's system font; otherwise on the 40-column text page.
+; While a song plays on that screen, a driving scene (App.Scene.s, made by
+; mkscene.py) replaces the logo: the road moves by palette cycling and the car
+; weaves left and right.
 
             REL
             DSK   MAINSEG
@@ -44,6 +51,11 @@ ROW9        equ   $0A8
 ROW11       equ   $1A8
 ROW22       equ   $350
 
+LOGOH       equ   80                   ; lines the logo takes (mklogo.py LOGO_LINES)
+GFXMAX      equ   9                    ; most songs the logo screen has rows for
+QRLEFT      equ   254                  ; QR code corner (mklogo.py QR_LEFT / QR_TOP)
+QRTOP       equ   134
+
 Main
             phk
             plb
@@ -72,12 +84,19 @@ Main
             jsr   Print
             jsr   ScanSongs
             jsr   ReadNames
+            jsr   TryLogo
 
 ; ------------------------------------------------------------------
 ; Menu: list the songs and wait for a choice
 Menu
             tsc
             sta   MenuSP
+            stz   PlayMode
+            lda   SceneOn              ; the scene drew over the logo: reload it
+            beq   :logo
+            stz   SceneOn
+            jsr   LoadPic
+:logo
             jsr   RestoreBorder
             jsr   TextScreen
             ldx   #ROW1+2
@@ -112,11 +131,9 @@ Menu
             inc
             tax
             ldy   MenuI
-            sep   #$20
             lda   KeyChars,y
-            ora   #$80
-            stal  TEXTBASE,x
-            rep   #$20
+            and   #$00FF
+            jsr   PutChar
             lda   RowPos
             clc
             adc   #5
@@ -184,6 +201,8 @@ WaitKey
 PlaySong
             stz   SongHandle
             stz   SongHandle+2
+            lda   GfxMode              ; text rows go under the scene
+            sta   PlayMode
             jsr   TextScreen
             ldx   #ROW1+2
             lda   #TitleStr
@@ -280,6 +299,12 @@ PlaySong
             lda   #0                   ; loop the song
             jsl   NinjaTrackerPlus+3   ; NTPplay
             rep   #$30                 ; player may return with 8-bit registers
+            lda   GfxMode
+            beq   :noscene
+            jsr   SongPic              ; the song's own picture, if it has one
+            bcc   :noscene
+            jsr   SceneStart
+:noscene
 
             ldx   #ROW7+2
             lda   #PlayingStr
@@ -301,10 +326,18 @@ PlaySong
             ldx   #ROW9+2
             lda   #PosStr
             jsr   Print
+            lda   #$FFFF
+            sta   ShownPos
             sep   #$20                 ; forget any key pressed before this point
             stal  KBDSTRB
             rep   #$20
 :loop
+            lda   SceneOn
+            cmp   #1                   ; 2: a still picture, nothing to animate
+            bne   :nowait
+            jsr   WaitFrame
+            jsr   SceneTick
+:nowait
             jsl   NinjaTrackerPlus+18  ; NTPgetsongpos: X/Y = pointer to songinfo
             rep   #$30                 ; player may return with 8-bit registers
             stx   dpInfo               ; songinfo: +2 pattern number, +4 song position
@@ -315,13 +348,15 @@ PlaySong
             ldy   #4
             lda   [dpInfo],y
             sta   CurPos
-            lda   CurPos
+            cmp   ShownPos
+            beq   :keychk
+            sta   ShownPos
             ldx   #ROW9+12
             jsr   PrintHex
             ldx   #ROW9+25
             lda   CurPattern
             jsr   PrintHex
-            ldal  KBD
+:keychk     ldal  KBD
             bit   #$0080
             beq   :loop
             stal  KBDSTRB
@@ -376,6 +411,7 @@ Fail
 
 Quit
             jsr   RestoreBorder
+            jsr   EndGfx
             _QuitGS QuitRec
 
 ; RestoreBorder: put back the border colour NTPPlay started with
@@ -582,6 +618,27 @@ Mul34
 ; ------------------------------------------------------------------
 ; TextScreen: switch to the 40-column text page and clear it
 TextScreen
+            lda   GfxMode
+            beq   :text
+            lda   HasQR
+            bne   :qr
+            PushWord MyBank
+            PushWord #TextRect
+            Tool  $5504                ; EraseRect
+            rts
+:qr         PushWord MyBank            ; leave the QR code's corner alone
+            PushWord #TextRectL
+            Tool  $5504
+            PushWord MyBank
+            PushWord #TextRectR
+            Tool  $5504
+            lda   #CaptionStr1
+            ldx   #CAPTION1
+            jsr   DrawCentred
+            lda   #CaptionStr2
+            ldx   #CAPTION2
+            jmp   DrawCentred
+:text
             sep   #$20
             ldal  NEWVIDEO
             and   #$7F                 ; super hi-res off
@@ -609,16 +666,14 @@ Print
             and   #$00FF
             sta   dpStr+2
             ldy   #0
-            sep   #$20
 :ch         lda   [dpStr],y
+            and   #$00FF
             beq   :done
-            ora   #$80
-            stal  TEXTBASE,x
+            jsr   PutChar
             inx
             iny
             bra   :ch
-:done       rep   #$20
-            rts
+:done       rts
 
 ; PrintHex: A = byte, X = text page offset (prints 2 hex digits)
 PrintHex
@@ -631,11 +686,9 @@ PrintHex
             pla
 :digit      and   #$000F
             tay
-            sep   #$20
             lda   HexDigits,y
-            ora   #$80
-            stal  TEXTBASE,x
-            rep   #$20
+            and   #$00FF
+            jsr   PutChar
             inx
             rts
 
@@ -665,19 +718,582 @@ ShowSongName
             sta   NameEnd
             ldx   #ROW5+8
             ldy   #10
-            sep   #$20
 :nm         cpy   NameEnd
             bcs   :done
             lda   [dpPtr],y
-            ora   #$80
-            stal  TEXTBASE,x
+            and   #$007F
+            jsr   PutChar
             inx
             iny
             bra   :nm
-:done       rep   #$20
-            rts
+:done       rts
 
 NameEnd     dw    0                    ; 10 + name length
+
+; ------------------------------------------------------------------
+; PutChar: A = character, X = text page offset (40-column layout).
+; Keeps X and Y. On the logo screen the text page row/column is mapped to a
+; cell under the logo (GfxRowTop) and drawn with QuickDraw II.
+PutChar
+            pha
+            lda   GfxMode
+            bne   :gfx
+            pla
+            ora   #$80
+            sep   #$20
+            stal  TEXTBASE,x
+            rep   #$20
+            rts
+:gfx        pla
+            sta   PcChar
+            phx
+            phy
+            txa                        ; offset = base(row) + col, where rows 0-7,
+            and   #$007F               ; 8-15 and 16-23 start at +0, +40 and +80
+            ldy   #0                   ; of each 128-byte block
+            cmp   #80
+            bcc   :g1
+            sbc   #80
+            ldy   #16
+            bra   :g2
+:g1         cmp   #40
+            bcc   :g2
+            sbc   #40
+            ldy   #8
+:g2         sta   PcCol
+            sty   PcRow
+            txa
+            lsr
+            lsr
+            lsr
+            lsr
+            lsr
+            lsr
+            lsr
+            clc
+            adc   PcRow
+            asl
+            tax
+            lda   PlayMode
+            bne   :play
+            lda   GfxRowTop,x
+            bra   :top
+:play       lda   PlayRowTop,x
+:top        bmi   :skip                ; row not shown on this screen
+            sta   PcRect               ; top
+            clc
+            adc   #10
+            sta   PcRect+4             ; bottom
+            lda   PcCol
+            asl
+            asl
+            asl
+            sta   PcRect+2             ; left
+            clc
+            adc   #8
+            sta   PcRect+6             ; right
+            PushWord MyBank
+            PushWord #PcRect
+            Tool  $5504                ; EraseRect
+            PushWord PcRect+2          ; h
+            lda   PcRect
+            clc
+            adc   #8                   ; v = baseline
+            pha
+            Tool  $3A04                ; MoveTo
+            PushWord PcChar
+            Tool  $A404                ; DrawChar
+:skip       ply
+            plx
+            rts
+
+PcChar      dw    0
+PcCol       dw    0
+PcRow       dw    0
+PcRect      dw    0,0,0,0              ; top, left, bottom, right
+TextRect    dw    LOGOH,0,200,320      ; everything under the logo
+TextRectL   dw    LOGOH,0,200,QRLEFT-2 ; ... left of the QR code
+TextRectR   dw    LOGOH,208,QRTOP,320  ; ... and above it (the caption; song names end at 200)
+
+CAPTION1    equ   QRTOP-17             ; caption baselines, over the QR code
+CAPTION2    equ   QRTOP-6
+CaptionStr1 asc   'Converted by'
+            dfb   0
+CaptionStr2 asc   'VGM2NTP'
+            dfb   0
+
+; DrawCentred: A = 0-terminated string (this bank), X = baseline; right-aligned
+; with the QR code (the caption is wider than the code)
+DrawCentred
+            sta   DcStr
+            stx   DcY
+            pha                        ; result space
+            PushWord MyBank
+            PushWord DcStr
+            Tool  $AA04                ; CStringWidth
+            pla
+            eor   #$FFFF
+            sec
+            adc   #318                 ; right edge - width
+            pha                        ; h
+            PushWord DcY               ; v
+            Tool  $3A04                ; MoveTo
+            PushWord MyBank
+            PushWord DcStr
+            Tool  $A604                ; DrawCString
+            rts
+
+DcStr       dw    0
+DcY         dw    0
+
+; top line of each text row's cell on the logo screen ($FFFF: not shown; the
+; title row is where the logo is)
+GfxRowTop   dw    $FFFF,$FFFF,$FFFF,LOGOH+2
+            dw    $FFFF
+            dw    LOGOH+14,LOGOH+24,LOGOH+34,LOGOH+44,LOGOH+54  ; rows 5-13: songs
+            dw    LOGOH+64,LOGOH+74,LOGOH+84,LOGOH+94
+            dw    $FFFF,$FFFF,$FFFF,$FFFF,$FFFF,$FFFF,$FFFF,$FFFF
+            dw    188,$FFFF            ; row 22: keys
+
+; rows on the playing screen, under the driving scene
+PlayRowTop  dw    $FFFF,$FFFF,$FFFF,SCENE_LINES+4
+            dw    $FFFF,SCENE_LINES+4,$FFFF,SCENE_LINES+16,$FFFF  ; 5 song, 7 playing
+            dw    SCENE_LINES+28,$FFFF,SCENE_LINES+40           ; 9 position, 11 loaded
+            dw    $FFFF,$FFFF,$FFFF,$FFFF,$FFFF,$FFFF,$FFFF,$FFFF,$FFFF,$FFFF
+            dw    188,$FFFF            ; row 22: keys
+
+; ------------------------------------------------------------------
+; LoadPic: read LOGO.PIC onto the screen again (pixels, SCBs and palettes)
+LoadPic
+            _OpenGS LogoOpenRec
+            bcs   :done
+            lda   LogoOpenRef
+            sta   LogoReadRef
+            sta   CloseRef
+            _ReadGS LogoReadRec
+            _CloseGS CloseRec
+:done       rts
+
+; ------------------------------------------------------------------
+; SongPic: if SONG.pic is next to SONG.ntp, show its top SCENE_LINES lines (pixels,
+; their SCBs and palettes 9-15) in place of the driving scene. Carry clear if shown.
+SongPic
+            lda   PathLen              ; "9:NAME.ntp" -> "9:NAME.pic"
+            sta   PicLen
+            tax
+            ldy   #0
+            sep   #$20
+            mx    %10
+:c          lda   PathChars,y
+            sta   PicChars,y
+            iny
+            cpy   PicLen
+            bcc   :c
+            lda   #'P'
+            sta   PicChars-3,x
+            lda   #'I'
+            sta   PicChars-2,x
+            lda   #'C'
+            sta   PicChars-1,x
+            rep   #$20
+            mx    %00
+            _OpenGS PicOpenRec
+            bcc   :open
+            sec
+            rts
+:open       lda   PicOpenRef
+            sta   PicReadRef
+            sta   PicMarkRef
+            sta   CloseRef
+            lda   #$2000               ; pixels of the scene lines
+            sta   PicReadBuf
+            lda   #SCENE_LINES*160
+            sta   PicReadReq
+            _ReadGS PicReadRec
+            bcs   :bad
+            lda   #32000               ; their SCBs
+            sta   PicMark
+            _SetMarkGS PicMarkRec
+            bcs   :bad
+            lda   #$9D00
+            sta   PicReadBuf
+            lda   #SCENE_LINES
+            sta   PicReadReq
+            _ReadGS PicReadRec
+            bcs   :bad
+            lda   #32256+288           ; palettes 9-15
+            sta   PicMark
+            _SetMarkGS PicMarkRec
+            bcs   :bad
+            lda   #$9E00+288
+            sta   PicReadBuf
+            lda   #7*32
+            sta   PicReadReq
+            _ReadGS PicReadRec
+            bcs   :bad
+            _CloseGS CloseRec
+            lda   #2
+            sta   SceneOn
+            clc
+            rts
+:bad        _CloseGS CloseRec          ; part read: the menu reloads LOGO.PIC
+            lda   #2
+            sta   SceneOn
+            sec
+            rts
+
+PicOpenRec  dw    2
+PicOpenRef  dw    0
+            adrl  PicPath
+PicPath
+PicLen      dw    0
+PicChars    ds    34
+
+PicReadRec  dw    4
+PicReadRef  dw    0
+PicReadBuf  dw    0,$E1
+PicReadReq  adrl  0
+            adrl  0
+
+PicMarkRec  dw    3
+PicMarkRef  dw    0
+            dw    0                    ; base: from the start
+PicMark     adrl  0
+
+; ------------------------------------------------------------------
+; Driving scene
+;
+; SceneStart: put the scene in the top SCENE_LINES lines (sky on palette 9, each
+; road line on palette 10-13 by its depth band) and the car in the middle of the road
+SceneStart
+            ldx   #0
+:copy       lda   SceneData,x
+            stal  $E12000,x
+            inx
+            inx
+            cpx   #SCENE_LINES*160
+            bcc   :copy
+            sep   #$20
+            ldx   #0
+            lda   #9
+:scb1       stal  $E19D00,x
+            inx
+            cpx   #SKY_LINES
+            bcc   :scb1
+            ldy   #0
+:scb2       lda   RoadSCB,y
+            stal  $E19D00,x
+            inx
+            iny
+            cpx   #SCENE_LINES
+            bcc   :scb2
+            rep   #$20
+            ldx   #0
+:pal        lda   SkyPals,x
+            stal  $E19E00+288,x        ; palette 9
+            inx
+            inx
+            cpx   #32
+            bcc   :pal
+            ldx   #0
+:pal2       lda   RoadPals,x
+            stal  $E19E00+320,x        ; palettes 10-13
+            inx
+            inx
+            cpx   #128
+            bcc   :pal2
+            stz   CycleT
+            stz   CycleWait
+            stz   FrameNo
+            stz   SkyStep              ; start the day at noon
+            stz   RoadBase
+            lda   #SKY_FRAMES-1
+            sta   SkyWait
+            lda   #CAR_MID
+            sta   CarX
+            sta   CarTarget
+            lda   #90
+            sta   CarTimer
+            jsr   DrawCar
+            lda   #1
+            sta   SceneOn
+            rts
+
+CYCLE_FRAMES equ  3                    ; frames per road step
+SKY_FRAMES  equ   40                   ; frames per sky step (SKY_STEPS steps a day)
+CAR_MIN     equ   16                   ; car x range in bytes (road edges at ~6 and ~154)
+CAR_RANGE   equ   96
+CAR_MID     equ   80-{CAR_W/2}
+
+; SceneTick: one frame of animation
+SceneTick
+            inc   FrameNo
+            dec   SkyWait              ; time of day: next sky palette, road light level
+            bpl   :road
+            lda   #SKY_FRAMES-1
+            sta   SkyWait
+            lda   SkyStep
+            inc
+            cmp   #SKY_STEPS
+            bcc   :step
+            lda   #0
+:step       sta   SkyStep
+            tax
+            lda   RoadLight,x
+            and   #$00FF
+            xba                        ; * 512: one set of RoadPals per level
+            asl
+            sta   RoadBase
+            lda   SkyStep
+            asl
+            asl
+            asl
+            asl
+            asl
+            tay
+            ldx   #0
+:sky        lda   SkyPals,y
+            stal  $E19E00+288,x        ; palette 9
+            iny
+            iny
+            inx
+            inx
+            cpx   #32
+            bcc   :sky
+:road
+            dec   CycleWait            ; move the road: next 4 palettes of RoadPals
+            bpl   :car
+            lda   #CYCLE_FRAMES-1
+            sta   CycleWait
+            lda   CycleT
+            inc
+            and   #3
+            sta   CycleT
+            xba                        ; * 256
+            lsr                        ; * 128
+            clc
+            adc   RoadBase
+            tay
+            ldx   #0
+:pal        lda   RoadPals,y
+            stal  $E19E00+320,x        ; palettes 10-13
+            iny
+            iny
+            inx
+            inx
+            cpx   #128
+            bcc   :pal
+:car
+            dec   CarTimer             ; now and then, steer somewhere else
+            bne   :steer
+            jsr   Random
+            and   #$007F
+            cmp   #CAR_RANGE+1
+            bcc   :inrange
+            sbc   #CAR_RANGE/2
+:inrange    clc
+            adc   #CAR_MIN
+            sta   CarTarget
+            jsr   Random
+            and   #$007F
+            clc
+            adc   #40
+            sta   CarTimer
+:steer
+            lda   FrameNo              ; a byte (2 pixels) every other frame
+            and   #1
+            bne   :done
+            lda   CarX
+            cmp   CarTarget
+            beq   :done
+            bcc   :right
+            dec   CarX
+            jmp   DrawCar
+:right      inc   CarX
+            jmp   DrawCar
+:done       rts
+
+; DrawCar: draw the car at CarX over the stored scene, with a byte of scene on
+; each side so the old car is wiped as it moves a byte at a time
+DrawCar
+            lda   #CAR_TOP*160-1
+            clc
+            adc   CarX
+            sta   DcRow
+            ldy   #0                   ; index into CarSpr / CarMask
+            lda   #CAR_H
+            sta   DcLines
+            sep   #$20
+            mx    %10
+:row        ldx   DcRow
+            lda   SceneData,x          ; left margin
+            stal  $E12000,x
+            inx
+            lda   #CAR_W
+            sta   DcCount
+:col        lda   SceneData,x
+            and   CarMask,y
+            ora   CarSpr,y
+            stal  $E12000,x
+            inx
+            iny
+            dec   DcCount
+            bne   :col
+            lda   SceneData,x          ; right margin
+            stal  $E12000,x
+            rep   #$20
+            mx    %00
+            lda   DcRow
+            clc
+            adc   #160
+            sta   DcRow
+            sep   #$20
+            mx    %10
+            dec   DcLines
+            bne   :row
+            rep   #$20
+            mx    %00
+            rts
+
+; WaitFrame: wait for the next vertical blank edge ($C019 bit 7; either polarity),
+; giving up after a while so a missing signal can't stall the player screen
+WaitFrame
+            ldy   #0
+:a          ldal  $E0C019
+            bit   #$0080
+            beq   :b
+            dey
+            bne   :a
+            rts
+:b          ldal  $E0C019
+            bit   #$0080
+            bne   :done
+            dey
+            bne   :b
+:done       rts
+
+; Random: A = next value of a 16-bit Galois LFSR
+Random
+            lda   Seed
+            lsr
+            bcc   :store
+            eor   #$B400
+:store      sta   Seed
+            rts
+
+Seed        dw    $ACE1
+SceneOn     dw    0
+PlayMode    dw    0
+CycleT      dw    0
+SkyStep     dw    0
+SkyWait     dw    0
+RoadBase    dw    0
+CycleWait   dw    0
+FrameNo     dw    0
+CarX        dw    0
+CarTarget   dw    0
+CarTimer    dw    0
+DcRow       dw    0
+DcLines     dw    0
+DcCount     dw    0
+
+            put   App.Scene.s
+
+; ------------------------------------------------------------------
+; TryLogo: if LOGO.PIC is next to us and the songs fit, start QuickDraw II and
+; put the picture on the super hi-res screen (GfxMode = 1)
+TryLogo
+            phb                        ; our bank, for pointers passed to tools
+            phb
+            pla
+            and   #$00FF
+            sta   MyBank
+            lda   SongCount
+            cmp   #GFXMAX+1
+            bcc   :open
+            rts
+:open
+            _OpenGS LogoOpenRec
+            bcc   :opened
+            rts
+:opened
+            lda   LogoOpenRef
+            sta   EofRef
+            sta   LogoReadRef
+            sta   CloseRef
+            _GetEOFGS EofRec
+            bcs   :close0
+            lda   EofVal+2
+            bne   :close0
+            lda   EofVal
+            cmp   #$8000
+            beq   :size
+:close0     jmp   :close
+:size
+            PushLong #0                ; QuickDraw II's direct page: 3 pages in bank 0
+            PushLong #$300
+            PushWord MyUserId
+            PushWord #$C015            ; locked, fixed, page-aligned, bank 0
+            PushLong #0
+            _NewHandle
+            bcc   :gotdp
+            pla
+            pla
+            jmp   :close
+:gotdp      pla
+            sta   dpPtr
+            pla
+            sta   dpPtr+2
+            lda   [dpPtr]
+            sta   QdDP
+            PushWord QdDP
+            PushWord #0                ; master SCB: 320 mode
+            PushWord #160              ; max width in bytes
+            PushWord MyUserId
+            Tool  $204                 ; QDStartUp
+            bcc   :qdok
+            jmp   :close
+:qdok
+            lda   #1
+            sta   QdOn
+            _ReadGS LogoReadRec        ; straight onto the screen at $E1/2000
+            bcs   :fail
+            _CloseGS CloseRec
+            sep   #$20                 ; mklogo.py marks a picture with a QR code by
+            ldal  $E19DC8              ; a 'Q' in its first spare byte
+            rep   #$20
+            and   #$00FF
+            cmp   #'Q'
+            bne   :noqr
+            lda   #1
+            sta   HasQR
+:noqr
+            PushWord #15
+            Tool  $A004                ; SetForeColor: palette 0 colour 15
+            PushWord #0
+            Tool  $A204                ; SetBackColor
+            PushWord #0
+            Tool  $3804                ; SetSolidBackPat
+            lda   #1
+            sta   GfxMode
+            rts
+:fail       jsr   EndGfx
+:close      _CloseGS CloseRec
+            rts
+
+; EndGfx: shut QuickDraw II down (if we started it) and go back to text
+EndGfx
+            lda   QdOn
+            beq   :done
+            Tool  $304                 ; QDShutDown
+            stz   QdOn
+            stz   GfxMode
+            sep   #$20
+            ldal  NEWVIDEO
+            and   #$7F
+            stal  NEWVIDEO
+            rep   #$20
+:done       rts
 
 ; ------------------------------------------------------------------
 ; text page offsets of rows 0-23
@@ -712,7 +1328,7 @@ PosStr      asc   'Position $..  Pattern $..'
             dfb   0
 KeyStr      asc   'Press any key to quit'
             dfb   0
-BackStr     asc   'Press any key for the song list'
+BackStr     asc   'Any key: back to the list'
             dfb   0
 ErrOpenStr  asc   'Could not open the song file'
             dfb   0
@@ -754,6 +1370,17 @@ HdrBuf      ds    48
 CloseRec    dw    1
 CloseRef    dw    0
 
+LogoOpenRec dw    2
+LogoOpenRef dw    0
+            adrl  LogoPath
+LogoPath    strl  '9:LOGO.PIC'
+
+LogoReadRec dw    4
+LogoReadRef dw    0
+            adrl  $E12000
+            adrl  $8000
+            adrl  0
+
 DirOpenRec  dw    2
 DirOpenRef  dw    0
             adrl  DirPath
@@ -794,6 +1421,12 @@ SongHandle  adrl  0
 ErrCode     dw    0
 CurPattern  dw    0
 CurPos      dw    0
+ShownPos    dw    0
+GfxMode     dw    0
+HasQR       dw    0
+QdOn        dw    0
+QdDP        dw    0
+MyBank      dw    0
 FileNames   ds    MAXSONGS*NAMESIZE
 DispNames   ds    MAXSONGS*DISPSIZE
 MyDirectPage ds   2
