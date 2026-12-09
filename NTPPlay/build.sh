@@ -22,6 +22,9 @@
 #               e.g. a copyright; written to the disk as BYLINE.TXT
 #   --sound F   play sound clip F (any format ffmpeg/afconvert reads, at most 7 s) once
 #               before the song list; mksound.py makes it an NTP, put on the disk as INTRO.SND
+#   --sound-name T
+#               with --sound: also list the clip after the songs as T (at most 27
+#               characters), to play it again from the list; written as INTROSND.TXT
 #   --scene     with --logo: show the driving scene (App.Scene.s) while songs play;
 #               otherwise the logo stays at the top
 #   --qr T      with --logo: put a QR code for T (a URL) in the corner of that screen,
@@ -33,7 +36,7 @@ abspath() { case "$1" in /*) echo "$1" ;; *) echo "$(pwd)/$1" ;; esac; }
 ARGS=""
 PREV=""
 for a in "$@"; do
-    if [ "$PREV" = --qr ] || [ "$PREV" = --intro ] || [ "$PREV" = --byline ]; then ARGS="$ARGS
+    if [ "$PREV" = --qr ] || [ "$PREV" = --intro ] || [ "$PREV" = --byline ] || [ "$PREV" = --sound-name ]; then ARGS="$ARGS
 $a"                                     # a URL, not a path
     else case "$a" in --*) ARGS="$ARGS
 $a" ;; *=*) ARGS="$ARGS
@@ -53,6 +56,7 @@ DISK=""
 START=0
 SCENE=""
 SOUND=""
+SOUNDNAME=""
 SONGS=""
 LOGO=""
 QR=""
@@ -66,6 +70,7 @@ for a in $ARGS; do
     if [ "$NEXT" = qr ]; then QR="$a"; NEXT=""; continue; fi
     if [ "$NEXT" = intro ]; then INTRO="$a"; NEXT=""; continue; fi
     if [ "$NEXT" = sound ]; then SOUND="$a"; NEXT=""; continue; fi
+    if [ "$NEXT" = soundname ]; then SOUNDNAME="$a"; NEXT=""; continue; fi
     if [ "$NEXT" = byline ]; then BYLINE="$a"; NEXT=""; continue; fi
     case "$a" in
         --start) START=1 ;;
@@ -74,6 +79,7 @@ for a in $ARGS; do
         --qr) NEXT=qr ;;
         --intro) NEXT=intro ;;
         --sound) NEXT=sound ;;
+        --sound-name) NEXT=soundname ;;
         --byline) NEXT=byline ;;
         *.ntp|*.NTP|*.ntp=*|*.NTP=*) SONGS="$SONGS
 $a" ;;
@@ -140,6 +146,13 @@ if [ -n "$SOUND" ]; then
     python3 mksound.py "$SOUND" "$TMP/INTRO.SND#060000"
     $CADIUS ADDFILE "$DISK" $DIR "$TMP/INTRO.SND#060000" >/dev/null
     echo "    $SOUND -> $DIR/INTRO.SND"
+fi
+$CADIUS DELETEFILE "$DISK" "$DIR/INTROSND.TXT" >/dev/null 2>&1 || true
+if [ -n "$SOUND" ] && [ -n "$SOUNDNAME" ]; then
+    [ ${#SOUNDNAME} -le 27 ] || echo "warning: sound name cut to 27 characters: $SOUNDNAME" >&2
+    printf '%s\r' "$(printf '%s' "$SOUNDNAME" | cut -c1-27)" > "$TMP/INTROSND.TXT#040000"
+    $CADIUS ADDFILE "$DISK" $DIR "$TMP/INTROSND.TXT#040000" >/dev/null
+    echo "    sound name -> $DIR/INTROSND.TXT"
 fi
 
 $CADIUS DELETEFILE "$DISK" "$DIR/BYLINE.TXT" >/dev/null 2>&1 || true

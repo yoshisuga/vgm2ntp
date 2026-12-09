@@ -92,6 +92,7 @@ Main
             beq   :logo
             jsr   IntroWait
 :logo       jsr   TryLogo
+            jsr   SoundEntry           ; a list entry for INTRO.SND, if there is room
             jsr   IntroSound           ; INTRO.SND, if the disk has one
 
 ; ------------------------------------------------------------------
@@ -144,7 +145,7 @@ Menu
             jsr   PutChar
             lda   RowPos
             clc
-            adc   #5
+            adc   #4
             tax
             lda   MenuI
             asl
@@ -159,7 +160,10 @@ Menu
             lda   MenuI
             cmp   SongCount
             bcc   :row
-
+            lda   SndEntry             ; then the intro sound, under its label
+            beq   :nosnd
+            jsr   ShowSndEntry
+:nosnd
             jsr   ShowByline
             ldx   #ROW22+2
             lda   #MenuKeyStr
@@ -188,8 +192,13 @@ Menu
 :digit      sec
             sbc   #'1'
 :chk        cmp   SongCount
-            bcs   :key
-            sta   CurSong
+            bcc   :song
+            bne   :key                 ; the key after the last song: the intro sound
+            lda   SndEntry
+            beq   :key
+            jsr   IntroSound
+            jmp   :key
+:song       sta   CurSong
             jmp   PlaySong
 :quit       jmp   Quit
 
@@ -340,6 +349,7 @@ PlaySong
             jsr   Print
             lda   #$FFFF
             sta   ShownPos
+            sta   ShownPat
             sep   #$20                 ; forget any key pressed before this point
             stal  KBDSTRB
             rep   #$20
@@ -360,8 +370,14 @@ PlaySong
             ldy   #4
             lda   [dpInfo],y
             sta   CurPos
-            cmp   ShownPos
+            cmp   ShownPos             ; redraw when the position or the pattern changes
+            bne   :show                ; (the pattern is only right after the first tick)
+            lda   CurPattern
+            cmp   ShownPat
             beq   :keychk
+:show       lda   CurPattern
+            sta   ShownPat
+            lda   CurPos
             sta   ShownPos
             ldx   #ROW9+12
             jsr   PrintHex
@@ -1145,6 +1161,69 @@ IntroSound
             rep   #$30
 :free       jmp   FreeSong
 
+; SoundEntry: SndEntry = 1 if INTROSND.TXT gives INTRO.SND a label and the list has a
+; row for it (GFXMAX songs on the logo screen, 16 on the text screen)
+SoundEntry
+            stz   SndEntry
+            _OpenGS LblOpenRec
+            bcc   :open
+            rts
+:open       lda   LblOpenRef
+            sta   BylReadRef
+            sta   CloseRef
+            _ReadGS BylReadRec
+            _CloseGS CloseRec
+            ldx   BylXfer
+            jsr   CutLine              ; TextLine, Y = length
+            tya
+            beq   :done
+            ldy   #0                   ; keep at most 27 characters
+:c          lda   TextLine,y
+            sta   SndLabel,y
+            iny
+            iny
+            cpy   #28
+            bcc   :c
+            stz   SndLabel+27
+            lda   #16
+            ldx   GfxMode
+            beq   :max
+            lda   #GFXMAX
+:max        cmp   SongCount            ; room only if max > songs
+            beq   :done
+            bcc   :done
+            inc   SndEntry
+:done       rts
+
+; ShowSndEntry: the intro sound's key and label on the row after the last song
+ShowSndEntry
+            lda   SongCount
+            clc
+            adc   #5
+            asl
+            tax
+            lda   RowOffs,x
+            sta   RowPos
+            inc
+            inc
+            tax
+            ldy   SongCount
+            lda   KeyChars,y
+            and   #$00FF
+            jsr   PutChar
+            lda   RowPos
+            clc
+            adc   #4
+            tax
+            lda   #SndLabel
+            jmp   Print
+
+SndEntry    dw    0
+SndLabel    ds    30
+LblOpenRec  dw    2
+LblOpenRef  dw    0
+            adrl  LblPath
+LblPath     strl  '9:INTROSND.TXT'
 SndWait     dw    0
 SndOpenRec  dw    2
 SndOpenRef  dw    0
@@ -1756,6 +1835,7 @@ SongHandle  adrl  0
 ErrCode     dw    0
 CurPattern  dw    0
 CurPos      dw    0
+ShownPat    dw    0
 ShownPos    dw    0
 GfxMode     dw    0
 HasQR       dw    0

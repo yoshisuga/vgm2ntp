@@ -54,6 +54,8 @@ word-wrapped and centred, and `|` starts a new paragraph. It goes on the disk as
 `--sound clip.m4a` plays a short clip (at most 7 seconds, any format ffmpeg or afconvert reads)
 once at startup, with the logo up and before the list. `NTPPlay/mksound.py` turns it into a
 one-sample NTP, stored on the disk as `INTRO.SND`; a key skips it.
+With `--sound-name "label"` (at most 27 characters) the clip is also listed after the
+songs, so it can be played again from the list.
 
 `--byline "(C) 1986 SEGA"` (at most 22 characters) goes at the right of "Choose a song:"; it
 is kept on the disk in `BYLINE.TXT`. The converter writes `Song.txt` next to the MOD with

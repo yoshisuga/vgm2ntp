@@ -192,6 +192,8 @@ about 26 kHz with 32 oscillators, and stops at a zero sample byte.
 - Intro sound: `IntroSound` loads `INTRO.SND` (an NTP from `mksound.py`: the clip at row 0
   of pattern 0, a pattern break after it, an empty pattern 1) like a song, plays it and
   stops when the song position reaches 1, a key is pressed, or after 600 frames.
+  With `INTROSND.TXT` (`build.sh --sound-name`), `SoundEntry` lists it after the songs when
+  there is a free row; its key calls `IntroSound` again from the menu.
 - `NTPstop` drains pending DOC interrupts. Without that, the machine dies with "unclaimed sound
   interrupt".
 - NinjaTracker+ keeps the MOD's 20-character title as the song name (`short_title`), and NTPPlay
